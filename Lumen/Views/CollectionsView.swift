@@ -30,10 +30,10 @@ struct CollectionsView: View {
                 .zIndex(2)
                 .allowsHitTesting(expanded == nil)
 
-            ForEach(CollectionCatalog.all.indices, id: \.self) { index in
+            ForEach(Array(CollectionCatalog.all.enumerated()), id: \.element.id) { index, collection in
                 OrbitCard(
                     model: model,
-                    collection: CollectionCatalog.all[index],
+                    collection: collection,
                     focus: focus,
                     index: index,
                     geo: geo,
@@ -140,6 +140,7 @@ final class CollectionsModel {
         return ((raw % count) + count) % count
     }
 
+
     /// Wraps any angle into [-180, 180].
     func normalized(_ degrees: Double) -> Double {
         var d = degrees.truncatingRemainder(dividingBy: 360)
@@ -148,11 +149,13 @@ final class CollectionsModel {
         return d
     }
 
+
     /// Keeps `rotation` wrapped so card rotation and orbit position always animate
     /// along the shortest path instead of spinning multiple turns.
     func normalizeRotation() {
         rotation = normalized(rotation)
     }
+
 
     /// The multiple-of-360 shift of the destination closest to `rotation`, so a
     /// settle or flick never interpolates more than half a turn.

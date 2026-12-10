@@ -128,11 +128,14 @@ struct BlobView: View {
     @State private var rimJourney = Journey()
     @State private var cometJourney = Journey()
 
+    @State private var cachedBase: SIMD3<Double>?
+    @State private var cachedTarget: SIMD3<Double>?
+
     var body: some View {
 
-        let base = Self.components(of: color)
-        let target = base + (Self.components(of: excited) - base) * excitedBlend
-        return TimelineView(.animation(minimumInterval: nil, paused: !isLive)) { timeline in
+        let base = cachedBase ?? Self.components(of: color)
+        let target = cachedTarget ?? (base + (Self.components(of: excited) - base) * excitedBlend)
+        return TimelineView(.animation(minimumInterval: 1/60, paused: !isLive)) { timeline in
             Canvas(opaque: true, rendersAsynchronously: true) { context, size in
                 guard size.width > 0, size.height > 0 else { return }
                 let now = timeline.date
@@ -206,12 +209,31 @@ struct BlobView: View {
         .accessibilityHidden(true)
         .onAppear {
 
+            let b = Self.components(of: color)
+            let t = b + (Self.components(of: excited) - b) * excitedBlend
+            cachedBase = b
+            cachedTarget = t
             mixJourney = Journey(excitedMix)
             displacementJourney = Journey(displacement)
             radiusJourney = Journey(Double(maxRadius))
             speedJourney = Journey(speed)
             rimJourney = Journey(Double(rimWidth))
             cometJourney = Journey(Double(cometWidth))
+        }
+        .onChange(of: color) { _, _ in
+            let b = Self.components(of: color)
+            cachedBase = b
+            cachedTarget = b + (Self.components(of: excited) - b) * excitedBlend
+        }
+        .onChange(of: excited) { _, _ in
+            if let b = cachedBase {
+                cachedTarget = b + (Self.components(of: excited) - b) * excitedBlend
+            }
+        }
+        .onChange(of: excitedBlend) { _, _ in
+            if let b = cachedBase {
+                cachedTarget = b + (Self.components(of: excited) - b) * excitedBlend
+            }
         }
 
         .onChange(of: speed) { _, target in

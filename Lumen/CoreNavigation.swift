@@ -63,7 +63,7 @@ private struct Pager: View {
 
     var body: some View {
         DragSurface(controller: controller) {
-            PageStack(
+            PageContainer(
                 metrics: metrics,
                 screenRadius: screenRadius,
                 current: controller.currentPage,
@@ -112,7 +112,7 @@ private struct DragSurface<Content: View>: View {
     }
 }
 
-private struct PageStack: View {
+private struct PageContainer: View {
     let metrics: PagingMetrics
     let screenRadius: CGFloat
     let current: LumenPage
@@ -120,22 +120,34 @@ private struct PageStack: View {
     let reduceMotion: Bool
     @Binding var collectionsExpanded: Bool
 
-    var body: some View {
+    private var alivePages: Set<LumenPage> {
+        var set: Set<LumenPage> = [current]
+        if let dragTarget { set.insert(dragTarget) }
+        for page in LumenPage.pages {
+            if abs(page.column - current.column) <= 1 && abs(page.row - current.row) <= 1 {
+                set.insert(page)
+            }
+        }
+        return set
+    }
 
+    var body: some View {
         ZStack {
             ForEach(LumenPage.pages) { page in
-                PageView(
-                    page: page,
-                    metrics: metrics,
-                    screenRadius: screenRadius,
-                    offset: metrics.offset(of: page, relativeTo: current),
-                    isCurrent: page == current,
-                    isLive: page == current || page == dragTarget,
-                    reduceMotion: reduceMotion,
-                    collectionsExpanded: $collectionsExpanded
-                )
-
-                .equatable()
+                if alivePages.contains(page) {
+                    PageView(
+                        page: page,
+                        metrics: metrics,
+                        screenRadius: screenRadius,
+                        offset: metrics.offset(of: page, relativeTo: current),
+                        isCurrent: page == current,
+                        isLive: page == current || page == dragTarget,
+                        isDragging: dragTarget != nil,
+                        reduceMotion: reduceMotion,
+                        collectionsExpanded: $collectionsExpanded
+                    )
+                    .equatable()
+                }
             }
         }
         .frame(width: metrics.pageSize.width, height: metrics.pageSize.height)
@@ -151,6 +163,7 @@ private struct PageView: View, Equatable {
     let isCurrent: Bool
 
     let isLive: Bool
+    let isDragging: Bool
     let reduceMotion: Bool
     @Binding var collectionsExpanded: Bool
 
@@ -161,8 +174,9 @@ private struct PageView: View, Equatable {
             && lhs.offset == rhs.offset
             && lhs.isCurrent == rhs.isCurrent
             && lhs.isLive == rhs.isLive
+            && lhs.isDragging == rhs.isDragging
             && lhs.reduceMotion == rhs.reduceMotion
-            && lhs.collectionsExpanded == rhs.collectionsExpanded
+            && lhs._collectionsExpanded.wrappedValue == rhs._collectionsExpanded.wrappedValue
     }
 
     private var card: ConcentricRectangle {
@@ -177,9 +191,7 @@ private struct PageView: View, Equatable {
         content
             .frame(width: metrics.pageSize.width, height: metrics.pageSize.height)
             .clipShape(card)
-
             .debugSurfaceBorder(card)
-
             .opacity(1 - (1 - FocusSystem.hidden.opacity) * Double(progress))
             .offset(offset)
             .allowsHitTesting(isCurrent)
@@ -192,7 +204,7 @@ private struct PageView: View, Equatable {
     private var content: some View {
         switch page {
         case .memory: MemoryView()
-        case .home: HomeView(isLive: isLive)
+        case .home: HomeView(isLive: isLive && !isDragging)
         case .breathe: BreatheView(isLive: isLive)
         case .collections: CollectionsView(collectionsExpanded: $collectionsExpanded, pageSize: metrics.pageSize)
         case .room: RoomView(isLive: isLive)
@@ -272,9 +284,8 @@ final class NavigationController {
             dragTarget = next
         }
 
-        withAnimation(UIConstants.Animation.dragTrack(speed: hypot(velocity.width, velocity.height))) {
-            dragOffset = metrics.rubberbanded(translation, from: page)
-        }
+
+        dragOffset = metrics.rubberbanded(translation, from: page)
     }
 
     func dragEnded(

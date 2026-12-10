@@ -43,7 +43,6 @@ struct ContentView: View {
         .accessibilityLabel("Lumen")
 
         .ignoresSafeArea()
-
         .overlay(alignment: .topLeading) {
             DebugChromeOverlay()
         }

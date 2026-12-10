@@ -88,7 +88,9 @@ struct FocusEffect: ViewModifier {
     func body(content: Content) -> some View {
         let animation = UIConstants.Animation.reduceMotionGate(state.animation, reduceMotion: reduceMotion)
         Group {
-            if state.blur > 0 {
+            // Blurring content that is fading to invisible (`.hidden`) is
+            // pure cost, so only blur while the layer is at least partly visible.
+            if state.blur > 0 && state.opacity > 0 {
 
                 content
                     .compositingGroup()

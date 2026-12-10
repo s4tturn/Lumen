@@ -42,18 +42,6 @@ enum UIConstants {
             reduceMotion ? reduced : animation
         }
 
-        private static let dragTrackFastSpeed: CGFloat = 600
-
-        private static let dragTrackSlowResponse: Double = 0.25
-
-        private static let dragTrackFastResponse: Double = 0.15
-
-        static func dragTrack(speed: CGFloat) -> SwiftUI.Animation {
-            let t = min(max(speed / dragTrackFastSpeed, 0), 1)
-            let response = dragTrackSlowResponse + (dragTrackFastResponse - dragTrackSlowResponse) * Double(t)
-            return .spring(response: response, dampingFraction: 1, blendDuration: 0.08)
-        }
-
         enum contentTransition {
             static let blur: CGFloat = 20
             static let opacity: Double = 0

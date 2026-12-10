@@ -26,7 +26,12 @@ struct DebugSurfaceBorder<S: Shape>: ViewModifier {
 
 extension View {
 
+    @ViewBuilder
     func debugSurfaceBorder<S: Shape>(_ shape: S = DebugChrome.defaultBorderShape) -> some View {
+        #if DEBUG
         modifier(DebugSurfaceBorder(shape: shape))
+        #else
+        self
+        #endif
     }
 }
