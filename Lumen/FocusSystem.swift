@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum FocusSystem: String, CaseIterable {
+enum FocusSystem: String {
     case visible
     case subdued
     case hidden
@@ -48,7 +48,7 @@ enum FocusSystem: String, CaseIterable {
     }
 }
 
-enum FocusLayer: String, CaseIterable {
+enum FocusLayer: String {
     case greeting
     case navigation
     case ambient
@@ -63,7 +63,6 @@ enum Focus {
     }
 
     static func visible(_ layer: FocusLayer) { store.set(.visible, for: layer) }
-    static func subdue(_ layer: FocusLayer) { store.set(.subdued, for: layer) }
     static func hide(_ layer: FocusLayer) { store.set(.hidden, for: layer) }
 
     @Observable @MainActor

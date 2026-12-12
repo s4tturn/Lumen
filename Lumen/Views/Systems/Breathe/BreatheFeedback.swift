@@ -38,22 +38,10 @@ final class HoldRamp {
 
     enum Shape: String {
 
-        case linear
-
-        case eager
-
-        case patient
-
         case smooth
 
         var points: [(time: Double, value: Double)] {
             switch self {
-            case .linear:
-                [(0, 0), (1, 1)]
-            case .eager:
-                [(0, 0), (0.13, 0.6), (0.26, 0.85), (0.5, 0.96), (1, 1)]
-            case .patient:
-                [(0, 0), (0.5, 0.12), (0.72, 0.3), (0.88, 0.62), (1, 1)]
             case .smooth:
                 [(0, 0), (0.25, 0.156), (0.5, 0.5), (0.75, 0.844), (1, 1)]
             }

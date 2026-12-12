@@ -49,8 +49,6 @@ struct ContentView: View {
         .task {
 
             await completions.refresh()
-
-            Task { await Credits.warmUp() }
             await startupSequence()
         }
         .onChange(of: scenePhase) { _, phase in

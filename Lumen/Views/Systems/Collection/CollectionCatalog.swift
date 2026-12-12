@@ -83,10 +83,6 @@ enum CollectionCatalog {
         index[id]
     }
 
-    static func locate(_ ids: some Sequence<CollectionTask.ID>) -> [(Collection, CollectionTask)] {
-        ids.compactMap { entry(for: $0) }
-    }
-
     private static let index: [CollectionTask.ID: (Collection, CollectionTask)] = {
         var built: [CollectionTask.ID: (Collection, CollectionTask)] = [:]
         for collection in all {

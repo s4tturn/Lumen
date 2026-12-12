@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 
 struct CoreNavigation: View {
@@ -207,11 +208,10 @@ private struct PageView: View, Equatable {
         case .home: HomeView(isLive: isLive && !isDragging)
         case .breathe: BreatheView(isLive: isLive)
         case .collections: CollectionsView(collectionsExpanded: $collectionsExpanded, pageSize: metrics.pageSize)
-        case .room: RoomView(isLive: isLive)
+        case .room: RoomView()
         }
     }
 }
-import SwiftUI
 
 enum LumenPage: Int, CaseIterable, Identifiable, Sendable, Equatable {
     case memory, home, breathe, collections, room
@@ -261,8 +261,6 @@ enum LumenPage: Int, CaseIterable, Identifiable, Sendable, Equatable {
         LumenPage(column: column + columnOffset, row: row + rowOffset) != nil
     }
 }
-import Observation
-import SwiftUI
 
 @MainActor
 @Observable
@@ -356,8 +354,6 @@ final class NavigationController {
         return first ?? second ?? page
     }
 }
-
-import SwiftUI
 
 struct PagingMetrics: Equatable {
     let pageSize: CGSize

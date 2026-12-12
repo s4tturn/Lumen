@@ -18,10 +18,6 @@ struct Collection: Identifiable, Equatable, Sendable {
 
     let background: ImageResource
     let tasks: [CollectionTask]
-
-    func task(with id: CollectionTask.ID) -> CollectionTask? {
-        tasks.first { $0.id == id }
-    }
 }
 
 struct CollectionTask: Identifiable, Equatable, Sendable {
@@ -44,7 +40,6 @@ struct CollectionTask: Identifiable, Equatable, Sendable {
 
     let symbol: String
 }
-import SwiftUI
 
 struct CollectionTaskPager: View {
     let tasks: [CollectionTask]
@@ -147,7 +142,6 @@ private enum PagerMetrics {
     static let pageGap: CGFloat = dotHeight * 3
     static let pageInset: CGFloat = 24
 }
-import SwiftUI
 
 struct DiskView: View {
     @Bindable var model: CollectionsModel

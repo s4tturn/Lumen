@@ -8,8 +8,6 @@ final class CollectionStore {
 
     private var _earnedTaskIDs: Set<CollectionTask.ID> = []
 
-    var earnedTaskIDs: Set<CollectionTask.ID> { _earnedTaskIDs }
-
     private let keychain = KeychainStore(service: "s4tturn.Lumen.collectionCompletion")
 
     func isCompleted(_ id: CollectionTask.ID) -> Bool {

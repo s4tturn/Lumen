@@ -2,11 +2,6 @@ import Foundation
 import SwiftUI
 
 enum UIConstants {
-    enum General {
-        static let safeSpace: CGFloat = 15
-        static let screenCornerRadius: CGFloat = 24
-    }
-
     enum Animation {
 
         static let dwellDuration: TimeInterval = 0.5
