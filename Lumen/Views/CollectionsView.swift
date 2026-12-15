@@ -6,6 +6,7 @@ struct CollectionsView: View {
 
     @Environment(CollectionFocus.self) private var focus
     @State private var model = CollectionsModel()
+    @State private var shotSignal = ScreenshotSignal.shared
 
     @State private var screenCornerRadius: CGFloat = 0
 
@@ -52,6 +53,21 @@ struct CollectionsView: View {
         .coordinateSpace(.named("CollectionsView"))
         .sensoryFeedback(.selection, trigger: model.ridge)
         .sensoryFeedback(.impact, trigger: expanded)
+        .onChange(of: shotSignal.generation) { _, _ in
+            switch shotSignal.scenario {
+            case "collections-expand":
+                expand(model.focused)
+            case "collections-collapse":
+                withAnimation(expandAnimation) {
+                    model.expanded = nil
+                    collectionsExpanded = false
+                    focus.task = nil
+                    model.dismiss = 0
+                }
+            default:
+                break
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Collections")
         .accessibilityHint("Rotate the disk to browse collections, tap a card to open it")

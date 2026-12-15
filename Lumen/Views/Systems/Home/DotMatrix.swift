@@ -22,14 +22,14 @@ struct DotMatrixView: View {
     var body: some View {
 
         if reduceMotion {
-            Canvas(opaque: true, rendersAsynchronously: false) { context, size in
+            Canvas(opaque: true, rendersAsynchronously: true) { context, size in
                 DotMatrixField.drawStatic(context: context, size: size)
             }
 
             .debugSurfaceBorder()
             .accessibilityHidden(true)
         } else {
-            TimelineView(.animation(minimumInterval: nil, paused: !isLive)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !isLive)) { timeline in
                 Canvas(opaque: true, rendersAsynchronously: true) { context, size in
                     DotMatrixField.draw(
                         context: context,
@@ -122,6 +122,12 @@ enum DotMatrixField {
             ringContext.fill(path, with: shading)
             if growth > 0 { ringContext.stroke(path, with: shading, lineWidth: growth) }
         }
+    }
+}
+
+extension DotMatrixView: Equatable {
+    static func == (lhs: DotMatrixView, rhs: DotMatrixView) -> Bool {
+        lhs.isLive == rhs.isLive
     }
 }
 

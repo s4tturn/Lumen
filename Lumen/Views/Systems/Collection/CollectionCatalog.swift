@@ -77,7 +77,7 @@ enum CollectionCatalog {
 
     static var count: Int { all.count }
 
-    static let spacing: Double = 360 / Double(all.count)
+    static let spacing: Double = all.isEmpty ? 0 : 360 / Double(all.count)
 
     static func entry(for id: CollectionTask.ID) -> (Collection, CollectionTask)? {
         index[id]

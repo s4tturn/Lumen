@@ -44,11 +44,16 @@ struct ContentView: View {
 
         .ignoresSafeArea()
         .overlay(alignment: .topLeading) {
-            DebugChromeOverlay()
+            if !ScreenshotMode.isEnabled {
+                DebugChromeOverlay()
+            }
         }
         .task {
-
-            await completions.refresh()
+            // Refresh runs concurrently with the greeting instead
+            // of gating it: the Keychain round-trip never delays
+            // the reveal, and the store coalesces overlaps with
+            // the scenePhase refresh below.
+            Task { await completions.refresh() }
             await startupSequence()
         }
         .onChange(of: scenePhase) { _, phase in

@@ -31,6 +31,7 @@ struct BreatheView: View {
     @State private var speedDuration = 0.25
     @State private var fingerDown = false
     @State private var holdTask: Task<Void, Never>?
+    @State private var holdGeneration = 0
     @State private var cycleTask: Task<Void, Never>?
     @State private var awaitingRelease = false
     @State private var progressStart: Date? = nil
@@ -44,6 +45,7 @@ struct BreatheView: View {
     private static let holdDuration: TimeInterval = 1.0
 
     @State private var feedback = BreathFeedback()
+    @State private var shotSignal = ScreenshotSignal.shared
 
     private var pressSpring: Animation {
         UIConstants.Animation.reduceMotionGate(UIConstants.Animation.commit, reduceMotion: reduceMotion)
@@ -123,6 +125,23 @@ struct BreatheView: View {
         }
         .background(.black)
         .onAppear { feedback.prepare() }
+        .onChange(of: shotSignal.generation) { _, _ in
+            switch shotSignal.scenario {
+            case "breathe-hold":
+                startHold()
+            case "breathe-release":
+                cancelHold()
+                cycleTask?.cancel()
+                cycleTask = nil
+                awaitingRelease = false
+                progressStart = nil
+                prompt = .resting
+                breathing.isBreathing = false
+                Focus.visible(.ambient)
+            default:
+                break
+            }
+        }
         .accessibilityLabel("Breathe")
     }
 
@@ -146,6 +165,8 @@ struct BreatheView: View {
 
     private func startHold() {
         holdTask?.cancel()
+        holdGeneration += 1
+        let generation = holdGeneration
         feedback.arm()
         let forward = !isExcited
 
@@ -154,10 +175,12 @@ struct BreatheView: View {
         holdTask = Task {
 
             try? await Task.sleep(for: .seconds(HoldRamp.rampDuration))
-            if Task.isCancelled { return }
+            // Generation check closes the race where cancel arrives
+            // between the sleep completing and state mutation below.
+            if Task.isCancelled || generation != holdGeneration { return }
             feedback.stopRamp()
             try? await Task.sleep(for: .seconds(max(0, Self.holdDuration - HoldRamp.rampDuration)))
-            if Task.isCancelled { return }
+            if Task.isCancelled || generation != holdGeneration { return }
             feedback.impact()
 
             withAnimation(pressSpring) { pressScale = 1 }
@@ -202,6 +225,9 @@ struct BreatheView: View {
     private func cancelHold() {
         holdTask?.cancel()
         holdTask = nil
+        // Invalidate any in-flight hold task so its trailing mutations
+        // (impact, breathing state) don't fire after release.
+        holdGeneration += 1
 
         feedback.stopRamp()
         withAnimation(pressSpring) { pressScale = 1 }

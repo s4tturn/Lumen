@@ -10,7 +10,10 @@ final class FPSMonitor: NSObject {
     private var intervals = 0
 
     func start() {
-        guard displayLink == nil else { return }
+        if let existing = displayLink {
+            existing.invalidate()
+            displayLink = nil
+        }
         windowStart = nil
         intervals = 0
         let link = CADisplayLink(target: self, selector: #selector(displayLinkDidFire(_:)))

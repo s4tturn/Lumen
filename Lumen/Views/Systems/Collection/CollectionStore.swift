@@ -16,11 +16,13 @@ final class CollectionStore {
 
     func complete(_ id: CollectionTask.ID) {
         guard !_earnedTaskIDs.contains(id) else { return }
-        entries.insert((id, Date()), at: 0)
+        let entry = (id: id, completedAt: Date())
+        entries.insert(entry, at: 0)
         _earnedTaskIDs.insert(id)
-        Task { [keychain] in
+        Task { [self, keychain] in
             guard !(await keychain.write(id.rawValue)) else { return }
-
+            // Keychain write failed — revert the optimistic update so UI
+            // doesn't show a completion that wasn't persisted.
             entries.removeAll { $0.id == id }
             _earnedTaskIDs.remove(id)
         }
@@ -30,15 +32,33 @@ final class CollectionStore {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         let removed = entries.remove(at: index)
         _earnedTaskIDs.remove(id)
-        Task { [keychain] in
+        Task { [self, keychain] in
             guard !(await keychain.remove(id.rawValue)) else { return }
-
+            // Keychain remove failed — restore the entry at its original
+            // position (clamped to valid range in case entries changed meanwhile).
             entries.insert(removed, at: min(index, entries.endIndex))
             _earnedTaskIDs.insert(id)
         }
     }
 
+    // Coalesce concurrent refresh calls: if a refresh is already in flight,
+    // queue one trailing refresh instead of dropping the request.
+    @ObservationIgnored private var refreshInFlight = false
+    @ObservationIgnored private var refreshPending = false
+
     func refresh() async {
+        if refreshInFlight {
+            refreshPending = true
+            return
+        }
+        refreshInFlight = true
+        defer {
+            refreshInFlight = false
+            if refreshPending {
+                refreshPending = false
+                Task { [weak self] in await self?.refresh() }
+            }
+        }
         let keychain = self.keychain
         let stored = await keychain.records()
 

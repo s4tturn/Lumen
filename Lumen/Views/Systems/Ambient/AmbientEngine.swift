@@ -2,10 +2,6 @@ import SwiftUI
 import AVFoundation
 import Observation
 
-nonisolated private struct DecodedBuffers: @unchecked Sendable {
-    var buffers: [AmbientSource.ID: AVAudioPCMBuffer]
-}
-
 @MainActor
 @Observable
 final class AmbientEngine {
@@ -31,20 +27,70 @@ final class AmbientEngine {
         }
     )
 
+    // The audio session and engine start lazily on first play:
+    // at launch they cost an audio-daemon round-trip for a player
+    // the user may never open. Observers still register now so an
+    // interruption before first play is harmless (nothing plays).
+    @ObservationIgnored private var isEngineStarted = false
+
     init() {
-        configureSession()
-        configureEngine()
         currentSource = AmbientSource.all.first
-        prewarmBuffers()
         observeSession()
         observeRouteChanges()
     }
 
-    private func buffer(for source: AmbientSource) -> AVAudioPCMBuffer? {
-        if let cached = bufferCache[source.id] { return cached }
-        guard let decoded = Self.decode(source.id) else { return nil }
-        bufferCache[source.id] = decoded
-        return decoded
+    private func ensureEngineStarted() {
+        guard !isEngineStarted else { return }
+        isEngineStarted = true
+        configureSession()
+        configureEngine()
+    }
+
+    /// Set when play was requested before the buffer finished
+    /// decoding; cleared by pause/stop so a late decode never
+    /// starts playback the user already cancelled.
+    @ObservationIgnored private var pendingPlaySourceID: AmbientSource.ID?
+
+    /// Decodes off the main actor (a loop is seconds of AAC →
+    /// tens of MB of PCM; decoding on tap would freeze the UI).
+    /// The result is cached only if the source is still current
+    /// (buffers are single-entry — see `load`), and playback
+    /// starts only if a play is still pending for it.
+    @ObservationIgnored private var decodingIDs: Set<AmbientSource.ID> = []
+
+    private func decodeInBackground(_ id: AmbientSource.ID) {
+        guard bufferCache[id] == nil, !decodingIDs.contains(id) else { return }
+        decodingIDs.insert(id)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let decoded = Self.decode(id)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                decodingIDs.remove(id)
+                if let decoded {
+                    if currentSource?.id == id { bufferCache[id] = decoded }
+                    if pendingPlaySourceID == id {
+                        pendingPlaySourceID = nil
+                        startBuffer(decoded)
+                    }
+                } else {
+                    // Decode failed silently — clear the pending play request
+                    // so the user isn't left wondering why Play does nothing.
+                    if pendingPlaySourceID == id {
+                        pendingPlaySourceID = nil
+                    }
+                }
+            }
+        }
+    }
+
+    private func startBuffer(_ buffer: AVAudioPCMBuffer) {
+        playerNode.scheduleBuffer(buffer, at: nil, options: .loops)
+        do {
+            try playerNode.playAudio()
+        } catch {
+            return
+        }
+        isPlaying = true
     }
 
     private nonisolated static func decode(_ id: AmbientSource.ID) -> AVAudioPCMBuffer? {
@@ -56,22 +102,6 @@ final class AmbientEngine {
         ) else { return nil }
         try? file.read(into: buffer)
         return buffer
-    }
-
-    private func prewarmBuffers() {
-        Task(priority: .userInitiated) {
-            let decoded = await Task.detached(priority: .userInitiated) {
-                DecodedBuffers(
-                    buffers: Dictionary(
-                        uniqueKeysWithValues: AmbientSource.all.compactMap { source in
-                            Self.decode(source.id).map { (source.id, $0) }
-                        }
-                    )
-                )
-            }.value
-
-            bufferCache.merge(decoded.buffers) { cached, _ in cached }
-        }
     }
 
     private func configureEngine() {
@@ -90,29 +120,32 @@ final class AmbientEngine {
     func load(_ source: AmbientSource) {
         stop()
         currentSource = source
+        // Decoded loops are tens of MB each; keep only the current
+        // source's buffer resident instead of all three forever.
+        bufferCache = bufferCache.filter { $0.key == source.id }
     }
 
     func play() {
         guard let source = currentSource ?? AmbientSource.all.first else { return }
+        ensureEngineStarted()
         if playerNode.isPlaying { playerNode.stop() }
 
-        guard let buf = buffer(for: source) else { return }
-
-        playerNode.scheduleBuffer(buf, at: nil, options: .loops)
-        do {
-            try playerNode.playAudio()
-        } catch {
-            return
+        if let buf = bufferCache[source.id] {
+            startBuffer(buf)
+        } else {
+            pendingPlaySourceID = source.id
+            decodeInBackground(source.id)
         }
-        isPlaying = true
     }
 
     func pause() {
+        pendingPlaySourceID = nil
         playerNode.pause()
         isPlaying = false
     }
 
     func stop() {
+        pendingPlaySourceID = nil
         playerNode.stop()
         isPlaying = false
     }
@@ -179,6 +212,10 @@ final class AmbientEngine {
 
         if reason == .oldDeviceUnavailable, isPlaying {
             pause()
+        } else if reason == .newDeviceAvailable, interruptedWhilePlaying {
+            // Device reconnected after interruption — resume if we're supposed to be playing.
+            interruptedWhilePlaying = false
+            play()
         }
     }
 }

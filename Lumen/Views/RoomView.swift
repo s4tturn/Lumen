@@ -77,7 +77,14 @@ private struct RoomGlassContainer<Content: View>: View {
 // the selected preset, the render config, and (DEBUG) the panel.
 
 struct RoomView: View {
+    /// Only a live page (current or drag target) owns a SceneKit
+    /// view. A warmed-but-idle neighbour shows black and merely
+    /// keeps the parsed scene warm, so neither the view's drawable
+    /// nor its render threads exist until the page is needed.
+    var isLive: Bool = true
+
     @State private var selectedCamera = 0
+    @State private var shotSignal = ScreenshotSignal.shared
     /// Synced by the coordinator when a spin comes to rest (and on
     /// preset jumps); only feeds the DEBUG bearing label.
     @State private var zRotation: Float = 0
@@ -91,7 +98,8 @@ struct RoomView: View {
 
     @Environment(\.scenePhase) private var scenePhase
 
-    init() {
+    init(isLive: Bool = true) {
+        self.isLive = isLive
         // Start already blended to the current hour — no warm flash.
         let hour = RoomTimeOfDay.currentHour()
         var config = RoomRenderConfig()
@@ -101,6 +109,16 @@ struct RoomView: View {
     }
 
     var body: some View {
+        if isLive {
+            liveContent
+        } else {
+            Color.black
+                .task { RoomSceneCache.preload() }
+        }
+    }
+
+    @ViewBuilder
+    private var liveContent: some View {
         GeometryReader { geo in
             ZStack {
                 SceneKitBridge(
@@ -111,6 +129,7 @@ struct RoomView: View {
                     zRotation: $zRotation,
                     touchRadius: min(geo.size.width, geo.size.height) * 0.60
                 )
+                .equatable()
                 .ignoresSafeArea()
                 .background(Color.black)
 
@@ -127,7 +146,9 @@ struct RoomView: View {
                 }
 
                 #if DEBUG
-                debugOverlay
+                if !ScreenshotMode.isEnabled {
+                    debugOverlay
+                }
                 #endif
             }
         }
@@ -142,13 +163,28 @@ struct RoomView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { refreshTimeBlend() }
         }
+        .onChange(of: shotSignal.generation) { _, _ in
+            if shotSignal.scenario.hasPrefix("room-preset-"),
+               let index = Int(shotSignal.scenario.dropFirst("room-preset-".count)),
+               RoomPresets.all.indices.contains(index) {
+                selectedCamera = index
+            }
+        }
     }
 
     private func refreshTimeBlend() {
         let hour = RoomTimeOfDay.currentHour()
         clockHour = hour
         guard timeOfDayEnabled, previewHour == nil else { return }
-        renderConfig.applyTimeOfDay(hour: hour)
+        // Most 30s ticks land inside the environment repaint
+        // tolerance; skip the assignment so SwiftUI never sees a
+        // changed config (no bridge update, no re-render) for them.
+        var candidate = renderConfig
+        candidate.applyTimeOfDay(hour: hour)
+        guard !candidate.environmentPalette.isClose(to: renderConfig.environmentPalette)
+            || abs(candidate.exposureOffset - renderConfig.exposureOffset) > 0.005
+        else { return }
+        renderConfig = candidate
     }
 
     #if DEBUG
@@ -306,6 +342,48 @@ struct RoomView: View {
     #endif
 }
 
+// MARK: - Scene cache
+//
+// Parses Room.usdz off the main thread so the first visit never
+// stalls a drag or the launch path. `take()` hands the parsed
+// scene to exactly one bridge (the coordinator mutates it), then
+// clears the slot; a cache miss falls back to a synchronous load.
+
+nonisolated enum RoomSceneCache {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var cachedScene: SCNScene?
+    nonisolated(unsafe) private static var loadStarted = false
+
+    private static func store(_ scene: SCNScene?) {
+        lock.lock()
+        cachedScene = scene
+        lock.unlock()
+    }
+
+    static func preload() {
+        lock.lock()
+        guard cachedScene == nil, !loadStarted,
+              let url = Bundle.main.url(forResource: "Room", withExtension: "usdz")
+        else { lock.unlock(); return }
+        loadStarted = true
+        lock.unlock()
+
+        Task.detached(priority: .userInitiated) {
+            let scene = try? SCNScene(url: url, options: nil)
+            store(scene)
+        }
+    }
+
+    static func take() -> SCNScene? {
+        lock.lock()
+        defer { lock.unlock() }
+        let scene = cachedScene
+        cachedScene = nil
+        loadStarted = false
+        return scene
+    }
+}
+
 // MARK: - SceneKit bridge
 
 private final class ModelPanGestureRecognizer: UIPanGestureRecognizer {
@@ -350,7 +428,7 @@ private struct SceneKitBridge: UIViewRepresentable {
         coordinator.scene = scene
 
         if let url = Bundle.main.url(forResource: "Room", withExtension: "usdz"),
-           let roomScene = try? SCNScene(url: url, options: nil) {
+           let roomScene = RoomSceneCache.take() ?? (try? SCNScene(url: url, options: nil)) {
             let modelRoot = roomScene.rootNode
             scene.rootNode.addChildNode(modelRoot)
             coordinator.modelRoot = modelRoot
@@ -552,14 +630,15 @@ private struct SceneKitBridge: UIViewRepresentable {
             for (name, node) in wallNodes { merged[name] = node }
 
             let sortedNames = merged.keys.sorted {
-                depth(of: merged[$0]!) < depth(of: merged[$1]!)
+                depth(of: merged[$0] ?? SCNNode()) < depth(of: merged[$1] ?? SCNNode())
             }
-            entries = sortedNames.map { name in
+            entries = sortedNames.compactMap { name -> VisibilityEntry? in
+                guard let node = merged[name] else { return nil }
                 var all: [SCNMaterial] = []
                 var textured: [SCNMaterial] = []
-                collectMaterials(merged[name]!, all: &all, textured: &textured)
+                collectMaterials(node, all: &all, textured: &textured)
                 return VisibilityEntry(
-                    node: merged[name]!,
+                    node: node,
                     isWall: wallNodes[name] != nil,
                     roomName: RoomNode.all.contains(name) ? name : nil,
                     sides: sidesByName[name] ?? [WallSide?](
@@ -888,7 +967,7 @@ private struct SceneKitBridge: UIViewRepresentable {
         }
 
         private func setMask(show: Bool, entry: VisibilityEntry) {
-            let mask: SCNColorMask = show ? [.red, .green, .blue, .alpha] : []
+            let mask: SCNColorMask = show ? [.red, .green, .blue, SCNColorMask.alpha] : []
             for material in entry.allMaterials {
                 material.colorBufferWriteMask = mask
             }
@@ -956,6 +1035,10 @@ private struct SceneKitBridge: UIViewRepresentable {
                     weights: sideWeights(preset: preset, angle: angle),
                     fadeDuration: 0
                 )
+                // The view renders on demand; ask for this tick's
+                // frame explicitly instead of relying on implicit
+                // invalidation from scene-graph edits.
+                scnView?.setNeedsDisplay()
             }
             if !fingerDown && abs(omega) < 0.01 {
                 omega = 0
@@ -1027,6 +1110,17 @@ private struct SceneKitBridge: UIViewRepresentable {
                 }
             }
         }
+    }
+}
+
+extension SceneKitBridge: Equatable {
+    // Bindings are excluded: the coordinator re-reads them on every
+    // updateUIView, and equating them would either churn the view
+    // on unrelated RoomView state or freeze stale bindings.
+    static func == (lhs: SceneKitBridge, rhs: SceneKitBridge) -> Bool {
+        lhs.presetIndex == rhs.presetIndex
+            && lhs.renderConfig == rhs.renderConfig
+            && lhs.touchRadius == rhs.touchRadius
     }
 }
 

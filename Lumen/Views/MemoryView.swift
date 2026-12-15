@@ -183,7 +183,7 @@ private struct MemoryEmptyState: View {
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.vertical, 32)
 
         .debugSurfaceBorder()
         .accessibilityElement(children: .combine)

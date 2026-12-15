@@ -28,6 +28,12 @@ struct CoreNavigation: View {
                 controller.go(to: .breathe, reduceMotion: reduceMotion)
             }
         }
+        #if DEBUG
+        .task {
+            guard ScreenshotMode.isEnabled else { return }
+            await ScreenshotMode.runSequence(controller: controller, reduceMotion: reduceMotion)
+        }
+        #endif
         .sensoryFeedback(.selection, trigger: controller.settleHapticTick)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Pages"))
@@ -121,6 +127,14 @@ private struct PageContainer: View {
     let reduceMotion: Bool
     @Binding var collectionsExpanded: Bool
 
+    // Pages whose real content may mount. A neighbour mounts only
+    // after it has been live (current/drag target) or warmed at
+    // idle (1s after its neighbour becomes current) — before that
+    // it is a black placeholder, so launch pays for the landing
+    // page only, not the whole house (USDZ parse, image decodes,
+    // glass sampling regions all stay off the launch path).
+    @State private var readyPages: Set<LumenPage> = []
+
     private var alivePages: Set<LumenPage> {
         var set: Set<LumenPage> = [current]
         if let dragTarget { set.insert(dragTarget) }
@@ -143,6 +157,7 @@ private struct PageContainer: View {
                         offset: metrics.offset(of: page, relativeTo: current),
                         isCurrent: page == current,
                         isLive: page == current || page == dragTarget,
+                        isReady: page == current || page == dragTarget || readyPages.contains(page),
                         isDragging: dragTarget != nil,
                         reduceMotion: reduceMotion,
                         collectionsExpanded: $collectionsExpanded
@@ -152,6 +167,22 @@ private struct PageContainer: View {
             }
         }
         .frame(width: metrics.pageSize.width, height: metrics.pageSize.height)
+        .task(id: current) { await warmNeighbours(of: current) }
+        .onChange(of: current) { _, page in readyPages.insert(page) }
+        .onChange(of: dragTarget) { _, target in
+            if let target { readyPages.insert(target) }
+        }
+    }
+
+    private func warmNeighbours(of page: LumenPage) async {
+        readyPages.insert(page)
+        try? await Task.sleep(for: .seconds(1.0))
+        guard !Task.isCancelled else { return }
+        for neighbour in LumenPage.pages
+        where abs(neighbour.column - page.column) + abs(neighbour.row - page.row) == 1 {
+            readyPages.insert(neighbour)
+            if neighbour == .room { RoomSceneCache.preload() }
+        }
     }
 }
 
@@ -164,6 +195,7 @@ private struct PageView: View, Equatable {
     let isCurrent: Bool
 
     let isLive: Bool
+    let isReady: Bool
     let isDragging: Bool
     let reduceMotion: Bool
     @Binding var collectionsExpanded: Bool
@@ -175,6 +207,7 @@ private struct PageView: View, Equatable {
             && lhs.offset == rhs.offset
             && lhs.isCurrent == rhs.isCurrent
             && lhs.isLive == rhs.isLive
+            && lhs.isReady == rhs.isReady
             && lhs.isDragging == rhs.isDragging
             && lhs.reduceMotion == rhs.reduceMotion
             && lhs._collectionsExpanded.wrappedValue == rhs._collectionsExpanded.wrappedValue
@@ -189,7 +222,7 @@ private struct PageView: View, Equatable {
     }
 
     var body: some View {
-        content
+        pageContent
             .frame(width: metrics.pageSize.width, height: metrics.pageSize.height)
             .clipShape(card)
             .debugSurfaceBorder(card)
@@ -202,13 +235,17 @@ private struct PageView: View, Equatable {
     }
 
     @ViewBuilder
-    private var content: some View {
-        switch page {
-        case .memory: MemoryView()
-        case .home: HomeView(isLive: isLive && !isDragging)
-        case .breathe: BreatheView(isLive: isLive)
-        case .collections: CollectionsView(collectionsExpanded: $collectionsExpanded, pageSize: metrics.pageSize)
-        case .room: RoomView()
+    private var pageContent: some View {
+        if isReady || isLive {
+            switch page {
+            case .memory: MemoryView()
+            case .home: HomeView(isLive: isLive && !isDragging)
+            case .breathe: BreatheView(isLive: isLive)
+            case .collections: CollectionsView(collectionsExpanded: $collectionsExpanded, pageSize: metrics.pageSize)
+            case .room: RoomView(isLive: isLive)
+            }
+        } else {
+            Color.black
         }
     }
 }

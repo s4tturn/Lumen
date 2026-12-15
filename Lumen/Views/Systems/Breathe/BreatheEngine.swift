@@ -115,8 +115,20 @@ final class BreatheEngine {
 
             var total: Double = 0
             for sample in 0..<n { total += out[sample] }
+            // Guard against division by zero when wave contributions cancel out completely.
+            // If total is 0 or non-finite, the wave is degenerate — use a safe gain of 1.
+            guard total > 0, total.isFinite else {
+                // All samples equal — distribute evenly at target radius
+                let target: Double = Double(maxRadius) * Double(index + 1) / Double(count)
+                for sample in 0..<n { out[sample] = target }
+                return
+            }
             let target: Double = Double(maxRadius) * Double(index + 1) / Double(count)
             let gain: Double = target * Double(n) / total
+            guard gain.isFinite else {
+                for sample in 0..<n { out[sample] = target }
+                return
+            }
             for sample in 0..<n { out[sample] *= gain }
         }
 

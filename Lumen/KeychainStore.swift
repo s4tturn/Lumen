@@ -28,11 +28,22 @@ struct KeychainStore: Sendable {
               let items = result as? [[String: Any]]
         else { return [] }
 
-        return items.compactMap { item in
+        return items.compactMap { item -> Record? in
 
             guard let account = item[kSecAttrAccount as String] as? String else { return nil }
 
-            let modified = item[kSecAttrModificationDate as String] as? Date ?? .distantPast
+            // kSecAttrModificationDate is a CFNumber (time interval since reference date),
+            // not an NSDate. Convert properly to avoid always getting .distantPast.
+            let modifiedRaw = item[kSecAttrModificationDate as String]
+            let modified: Date
+            if let number = modifiedRaw as? NSNumber {
+                modified = Date(timeIntervalSinceReferenceDate: number.doubleValue)
+            } else if let date = modifiedRaw as? Date {
+                // Some platforms surface the date directly.
+                modified = date
+            } else {
+                modified = .distantPast
+            }
             return Record(account: account, modified: modified)
         }
     }
@@ -53,6 +64,9 @@ struct KeychainStore: Sendable {
             status = add(attributes, synchronizable: false)
         }
 
+        // Duplicate item is treated as success: the record already exists
+        // in the keychain, which is exactly the desired end state.
+        // Callers (e.g. CollectionStore.complete) only roll back on false.
         return status == errSecSuccess || status == errSecDuplicateItem
     }
 

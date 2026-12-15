@@ -552,9 +552,8 @@ enum RoomLightingRig {
             let luminance = 0.2126 * components.red + 0.7152 * components.green + 0.0722 * components.blue
             let strength = luminance * property.intensity
             guard strength > emissiveLuminanceThreshold else { continue }
-            if best == nil || strength > best!.strength {
-                best = (components.red, components.green, components.blue, strength)
-            }
+            if let current = best, strength <= current.strength { continue }
+            best = (components.red, components.green, components.blue, strength)
         }
         return best
     }
@@ -565,7 +564,8 @@ enum RoomLightingRig {
         guard let contents else { return nil }
         var cgColor: CGColor?
         if CFGetTypeID(contents as CFTypeRef) == CGColor.typeID {
-            cgColor = contents as! CGColor
+            // Type verified via CFGetTypeID — safe to bridge without a force cast.
+            cgColor = unsafeDowncast(contents as AnyObject, to: CGColor.self)
         }
         #if canImport(UIKit)
         if cgColor == nil, let color = contents as? UIColor {
@@ -677,11 +677,11 @@ enum RoomEnvironment {
     /// secondary lobe, horizon band, dark floor. Repainting is gated
     /// on palette drift by the caller, so the time-of-day blend pays
     /// the re-convolution only every few minutes.
-    static func makeImage(palette: RoomEnvironmentPalette) -> CGImage {
+    static func makeImage(palette: RoomEnvironmentPalette) -> CGImage? {
         let width: CGFloat = 256
         let height: CGFloat = 128
         let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let context = CGContext(
+        guard let context = CGContext(
             data: nil,
             width: Int(width),
             height: Int(height),
@@ -689,14 +689,18 @@ enum RoomEnvironment {
             bytesPerRow: Int(width) * 4,
             space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
+        ) else {
+            return nil
+        }
 
-        let sky = CGGradient(
+        guard let sky = CGGradient(
             colorsSpace: colorSpace,
             colors: [palette.top.cgColor, palette.upper.cgColor,
                      palette.lower.cgColor, palette.floor.cgColor] as CFArray,
             locations: [0, 0.42, 0.62, 1]
-        )!
+        ) else {
+            return context.makeImage()
+        }
         context.drawLinearGradient(
             sky,
             start: CGPoint(x: 0, y: height),
@@ -705,12 +709,12 @@ enum RoomEnvironment {
         )
 
         func blob(center: CGPoint, radius: CGFloat, color: CGColor) {
-            let transparent = CGColor(colorSpace: colorSpace, components: [0, 0, 0, 0])!
-            let gradient = CGGradient(
-                colorsSpace: colorSpace,
-                colors: [color, transparent] as CFArray,
-                locations: [0, 1]
-            )!
+            guard let transparent = CGColor(colorSpace: colorSpace, components: [0, 0, 0, 0]),
+                  let gradient = CGGradient(
+                      colorsSpace: colorSpace,
+                      colors: [color, transparent] as CFArray,
+                      locations: [0, 1]
+                  ) else { return }
             context.drawRadialGradient(
                 gradient,
                 startCenter: center,
@@ -726,7 +730,7 @@ enum RoomEnvironment {
         blob(center: CGPoint(x: width * 0.78, y: height * 0.55),
              radius: width * palette.secondaryRadius, color: palette.secondaryBlob.cgColor)
 
-        return context.makeImage()!
+        return context.makeImage()
     }
 }
 
