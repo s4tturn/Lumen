@@ -1,19 +1,30 @@
 import CoreGraphics
 import SceneKit
 
-// MARK: - Room render configuration
+#if canImport(UIKit)
+import UIKit
+#endif
+#if canImport(AppKit) && !targetEnvironment(macCatalyst)
+import AppKit
+#endif
+
+// MARK: - Room lighting & rendering
 //
-// Every visual feature below maps 1:1 onto a built-in SceneKit option
-// (SCNCamera HDR/bloom/grain/SSAO, SCNLight, SCNScene.lightingEnvironment,
-// SCNView.antialiasingMode). No custom shaders, no SCNTechnique passes.
+// Everything here maps 1:1 onto built-in SceneKit options (SCNCamera
+// HDR/bloom/grain/SSAO, SCNLight, SCNScene.lightingEnvironment,
+// SCNView.antialiasingMode). No custom shaders, no SCNTechnique.
 //
-// Why this is cheap even with "everything on":
-// SceneKitView keeps `rendersContinuously = false`, so the renderer only
-// draws when something actually changes (preset move, drag, wall fade).
-// All post-processing cost is paid per drawn frame during those brief
-// animations; a static room costs effectively nothing per second.
-// The rig below is 2 directional lights + image-based lighting
-// (one env sample per fragment) and exactly ONE shadow-casting light.
+// Cost stays near zero at rest because the view renders on demand
+// (`rendersContinuously = false`): post-processing is only paid for
+// frames drawn during preset moves and drags. The rig is two
+// directionals + one IBL sample per fragment, exactly one of them
+// casting shadows, plus one shadowless omni per emissive bulb.
+//
+// `useCustomLighting` is the DEBUG master switch: on = this rig;
+// off = SceneKit's own default lighting (`autoenablesDefaultLighting`)
+// with every custom light removed from the graph and all camera
+// post-processing neutralised. All values below are the tuned look;
+// the time-of-day blend simply lerps between the five moods.
 
 enum RoomAntialiasing: String, CaseIterable {
     case off = "Off"
@@ -29,10 +40,8 @@ enum RoomAntialiasing: String, CaseIterable {
     }
 }
 
-/// Lighting mood presets, from deepest night to warm lamplight. Each
-/// mood drives the full look — key/fill colors and intensities,
-/// environment palette and intensity, exposure, and the cinematic
-/// grade — so one picker re-lights the whole house coherently.
+// MARK: - Moods
+
 enum RoomLightMood: String, CaseIterable {
     case night = "Nighttime"
     case cool = "Cool"
@@ -44,121 +53,99 @@ enum RoomLightMood: String, CaseIterable {
         switch self {
         case .night:
             RoomLightMoodValues(
-                exposureOffset: 1.9,
-                keyIntensity: 550, keyColor: (0.55, 0.68, 1.0),
-                fillIntensity: 110, fillColor: (0.35, 0.50, 0.95),
-                environmentIntensity: 0.12,
-                contrast: 0.26, saturation: 0.85,
-                vignettingIntensity: 0.65, vignettingPower: 1.3,
-                whiteBalanceTemperature: -0.18,
-                bloomIntensity: 0.60, grainIntensity: 0.14
+                exposureOffset: 0.50,
+                keyIntensity: 1500, keyColor: (0.45, 0.58, 0.95),
+                fillIntensity: 800, fillColor: (0.22, 0.32, 0.72),
+                environmentIntensity: 0.80,
+                contrast: 0.40, saturation: 1.00,
+                vignettingIntensity: 0.90, vignettingPower: 1.80,
+                whiteBalanceTemperature: -0.30,
+                bloomIntensity: 1.00, grainIntensity: 0.16
             )
         case .cool:
             RoomLightMoodValues(
-                exposureOffset: 2.7,
-                keyIntensity: 1150, keyColor: (0.82, 0.90, 1.0),
-                fillIntensity: 380, fillColor: (0.62, 0.74, 1.0),
-                environmentIntensity: 0.40,
-                contrast: 0.10, saturation: 1.02,
-                vignettingIntensity: 0.35, vignettingPower: 1.1,
-                whiteBalanceTemperature: -0.12,
-                bloomIntensity: 0.35, grainIntensity: 0.08
+                exposureOffset: 1.00,
+                keyIntensity: 400, keyColor: (0.62, 0.74, 1.0),
+                fillIntensity: 200, fillColor: (0.45, 0.58, 0.95),
+                environmentIntensity: 0.15,
+                contrast: 0.40, saturation: 1.00,
+                vignettingIntensity: 0.50, vignettingPower: 1.25,
+                whiteBalanceTemperature: 0,
+                bloomIntensity: 0.60, grainIntensity: 0.13
             )
         case .neutral:
             RoomLightMoodValues(
-                exposureOffset: 2.85,
-                keyIntensity: 1150, keyColor: (1.0, 0.93, 0.85),
-                fillIntensity: 300, fillColor: (0.75, 0.82, 1.0),
-                environmentIntensity: 0.38,
-                contrast: 0.10, saturation: 1.03,
-                vignettingIntensity: 0.38, vignettingPower: 1.1,
-                whiteBalanceTemperature: 0,
-                bloomIntensity: 0.35, grainIntensity: 0.10
+                exposureOffset: 1.00,
+                keyIntensity: 1500, keyColor: (1.0, 0.97, 0.92),
+                fillIntensity: 800, fillColor: (0.82, 0.88, 1.0),
+                environmentIntensity: 0.35,
+                contrast: 0.40, saturation: 1.00,
+                vignettingIntensity: 0.25, vignettingPower: 1.00,
+                whiteBalanceTemperature: 0.30,
+                bloomIntensity: 0.50, grainIntensity: 0.06
             )
         case .slightlyWarm:
             RoomLightMoodValues(
-                exposureOffset: 2.7,
-                keyIntensity: 1100, keyColor: (1.0, 0.88, 0.70),
-                fillIntensity: 260, fillColor: (0.58, 0.70, 1.0),
-                environmentIntensity: 0.33,
-                contrast: 0.14, saturation: 1.0,
-                vignettingIntensity: 0.44, vignettingPower: 1.15,
-                whiteBalanceTemperature: 0.04,
-                bloomIntensity: 0.40, grainIntensity: 0.11
+                exposureOffset: 0.75,
+                keyIntensity: 1500, keyColor: (1.0, 0.90, 0.74),
+                fillIntensity: 800, fillColor: (0.65, 0.76, 1.0),
+                environmentIntensity: 0.25,
+                contrast: 0.40, saturation: 1.00,
+                vignettingIntensity: 0.50, vignettingPower: 1.50,
+                whiteBalanceTemperature: 0.30,
+                bloomIntensity: 0.75, grainIntensity: 0.09
             )
         case .warm:
             RoomLightMoodValues(
-                exposureOffset: 2.55,
-                keyIntensity: 1050, keyColor: (1.0, 0.80, 0.54),
-                fillIntensity: 220, fillColor: (0.50, 0.64, 0.98),
-                environmentIntensity: 0.28,
-                contrast: 0.18, saturation: 0.98,
-                vignettingIntensity: 0.50, vignettingPower: 1.2,
-                whiteBalanceTemperature: 0.08,
-                bloomIntensity: 0.45, grainIntensity: 0.12
+                exposureOffset: 1.80,
+                keyIntensity: 400, keyColor: (1.0, 0.74, 0.42),
+                fillIntensity: 0, fillColor: (0.42, 0.58, 0.95),
+                environmentIntensity: 0.25,
+                contrast: 0.40, saturation: 1.00,
+                vignettingIntensity: 0.60, vignettingPower: 1.25,
+                whiteBalanceTemperature: 0.30,
+                bloomIntensity: 1.00, grainIntensity: 0.12
             )
         }
     }
 
-    /// The painted IBL gradient palette for this mood (see
-    /// RoomEnvironment.makeImage). Palettes lerp alongside values in
-    /// the time-of-day blend so ambient/reflections track the hour.
+    /// Palette for the painted IBL gradient (see RoomEnvironment).
     var palette: RoomEnvironmentPalette {
         switch self {
         case .night:
             RoomEnvironmentPalette(
-                top: RoomPaletteColor(red: 0.16, green: 0.22, blue: 0.40, alpha: 1),
-                upper: RoomPaletteColor(red: 0.20, green: 0.28, blue: 0.48, alpha: 1),
-                lower: RoomPaletteColor(red: 0.10, green: 0.13, blue: 0.22, alpha: 1),
-                floor: RoomPaletteColor(red: 0.03, green: 0.04, blue: 0.07, alpha: 1),
-                mainBlob: RoomPaletteColor(red: 0.55, green: 0.68, blue: 1.0, alpha: 1),
-                mainRadius: 0.10,
-                secondaryBlob: RoomPaletteColor(red: 0.35, green: 0.48, blue: 0.90, alpha: 0.5),
-                secondaryRadius: 0.08
+                top: (0.05, 0.08, 0.18, 1), upper: (0.08, 0.12, 0.26, 1),
+                lower: (0.04, 0.06, 0.12, 1), floor: (0.01, 0.015, 0.03, 1),
+                mainBlob: (0.40, 0.55, 0.95, 1), mainRadius: 0.08,
+                secondaryBlob: (0.30, 0.42, 0.80, 0.4), secondaryRadius: 0.06
             )
         case .cool:
             RoomEnvironmentPalette(
-                top: RoomPaletteColor(red: 0.82, green: 0.88, blue: 0.98, alpha: 1),
-                upper: RoomPaletteColor(red: 0.84, green: 0.90, blue: 1.0, alpha: 1),
-                lower: RoomPaletteColor(red: 0.55, green: 0.60, blue: 0.70, alpha: 1),
-                floor: RoomPaletteColor(red: 0.22, green: 0.24, blue: 0.29, alpha: 1),
-                mainBlob: RoomPaletteColor(red: 0.90, green: 0.96, blue: 1.0, alpha: 1),
-                mainRadius: 0.18,
-                secondaryBlob: RoomPaletteColor(red: 0.72, green: 0.83, blue: 1.0, alpha: 0.85),
-                secondaryRadius: 0.13
+                top: (0.35, 0.48, 0.68, 1), upper: (0.48, 0.60, 0.82, 1),
+                lower: (0.22, 0.30, 0.45, 1), floor: (0.07, 0.09, 0.14, 1),
+                mainBlob: (0.70, 0.82, 1.0, 1), mainRadius: 0.13,
+                secondaryBlob: (0.55, 0.68, 0.95, 0.55), secondaryRadius: 0.09
             )
         case .neutral:
             RoomEnvironmentPalette(
-                top: RoomPaletteColor(red: 0.98, green: 0.96, blue: 0.92, alpha: 1),
-                upper: RoomPaletteColor(red: 0.96, green: 0.90, blue: 0.80, alpha: 1),
-                lower: RoomPaletteColor(red: 0.55, green: 0.49, blue: 0.42, alpha: 1),
-                floor: RoomPaletteColor(red: 0.18, green: 0.15, blue: 0.12, alpha: 1),
-                mainBlob: RoomPaletteColor(red: 1.0, green: 0.97, blue: 0.90, alpha: 1),
-                mainRadius: 0.17,
-                secondaryBlob: RoomPaletteColor(red: 0.72, green: 0.83, blue: 1.0, alpha: 0.85),
-                secondaryRadius: 0.12
+                top: (0.68, 0.76, 0.88, 1), upper: (0.72, 0.78, 0.88, 1),
+                lower: (0.42, 0.40, 0.36, 1), floor: (0.14, 0.12, 0.10, 1),
+                mainBlob: (1.0, 0.98, 0.94, 1), mainRadius: 0.16,
+                secondaryBlob: (0.78, 0.84, 1.0, 0.8), secondaryRadius: 0.11
             )
         case .slightlyWarm:
             RoomEnvironmentPalette(
-                top: RoomPaletteColor(red: 0.85, green: 0.78, blue: 0.66, alpha: 1),
-                upper: RoomPaletteColor(red: 0.84, green: 0.72, blue: 0.54, alpha: 1),
-                lower: RoomPaletteColor(red: 0.45, green: 0.37, blue: 0.27, alpha: 1),
-                floor: RoomPaletteColor(red: 0.14, green: 0.11, blue: 0.08, alpha: 1),
-                mainBlob: RoomPaletteColor(red: 1.0, green: 0.92, blue: 0.72, alpha: 1),
-                mainRadius: 0.16,
-                secondaryBlob: RoomPaletteColor(red: 0.62, green: 0.76, blue: 1.0, alpha: 0.8),
-                secondaryRadius: 0.11
+                top: (0.55, 0.62, 0.74, 1), upper: (0.62, 0.64, 0.68, 1),
+                lower: (0.34, 0.30, 0.24, 1), floor: (0.11, 0.09, 0.07, 1),
+                mainBlob: (1.0, 0.90, 0.70, 1), mainRadius: 0.15,
+                secondaryBlob: (0.60, 0.72, 0.98, 0.75), secondaryRadius: 0.10
             )
         case .warm:
             RoomEnvironmentPalette(
-                top: RoomPaletteColor(red: 0.70, green: 0.62, blue: 0.54, alpha: 1),
-                upper: RoomPaletteColor(red: 0.68, green: 0.52, blue: 0.36, alpha: 1),
-                lower: RoomPaletteColor(red: 0.34, green: 0.27, blue: 0.21, alpha: 1),
-                floor: RoomPaletteColor(red: 0.10, green: 0.08, blue: 0.06, alpha: 1),
-                mainBlob: RoomPaletteColor(red: 1.0, green: 0.84, blue: 0.56, alpha: 1),
-                mainRadius: 0.15,
-                secondaryBlob: RoomPaletteColor(red: 0.52, green: 0.66, blue: 0.95, alpha: 0.7),
-                secondaryRadius: 0.10
+                top: (0.30, 0.28, 0.38, 1), upper: (0.55, 0.38, 0.26, 1),
+                lower: (0.24, 0.16, 0.10, 1), floor: (0.05, 0.035, 0.025, 1),
+                mainBlob: (1.0, 0.72, 0.38, 1), mainRadius: 0.13,
+                secondaryBlob: (0.45, 0.55, 0.92, 0.5), secondaryRadius: 0.09
             )
         }
     }
@@ -225,9 +212,7 @@ struct RoomPaletteColor: Equatable {
     }
 }
 
-/// The painted IBL gradient's colors (see RoomEnvironment.makeImage).
-/// Blended alongside the mood values so the environment tracks the
-/// time of day too, not just the lights.
+/// Colors for the painted IBL gradient (see RoomEnvironment).
 struct RoomEnvironmentPalette: Equatable {
     var top: RoomPaletteColor
     var upper: RoomPaletteColor
@@ -237,6 +222,49 @@ struct RoomEnvironmentPalette: Equatable {
     var mainRadius: CGFloat
     var secondaryBlob: RoomPaletteColor
     var secondaryRadius: CGFloat
+
+    init(
+        top: (CGFloat, CGFloat, CGFloat, CGFloat),
+        upper: (CGFloat, CGFloat, CGFloat, CGFloat),
+        lower: (CGFloat, CGFloat, CGFloat, CGFloat),
+        floor: (CGFloat, CGFloat, CGFloat, CGFloat),
+        mainBlob: (CGFloat, CGFloat, CGFloat, CGFloat),
+        mainRadius: CGFloat,
+        secondaryBlob: (CGFloat, CGFloat, CGFloat, CGFloat),
+        secondaryRadius: CGFloat
+    ) {
+        func color(_ c: (CGFloat, CGFloat, CGFloat, CGFloat)) -> RoomPaletteColor {
+            RoomPaletteColor(red: c.0, green: c.1, blue: c.2, alpha: c.3)
+        }
+        self.top = color(top)
+        self.upper = color(upper)
+        self.lower = color(lower)
+        self.floor = color(floor)
+        self.mainBlob = color(mainBlob)
+        self.mainRadius = mainRadius
+        self.secondaryBlob = color(secondaryBlob)
+        self.secondaryRadius = secondaryRadius
+    }
+
+    init(
+        top: RoomPaletteColor,
+        upper: RoomPaletteColor,
+        lower: RoomPaletteColor,
+        floor: RoomPaletteColor,
+        mainBlob: RoomPaletteColor,
+        mainRadius: CGFloat,
+        secondaryBlob: RoomPaletteColor,
+        secondaryRadius: CGFloat
+    ) {
+        self.top = top
+        self.upper = upper
+        self.lower = lower
+        self.floor = floor
+        self.mainBlob = mainBlob
+        self.mainRadius = mainRadius
+        self.secondaryBlob = secondaryBlob
+        self.secondaryRadius = secondaryRadius
+    }
 
     func lerped(towards other: RoomEnvironmentPalette, by t: CGFloat) -> RoomEnvironmentPalette {
         RoomEnvironmentPalette(
@@ -251,10 +279,8 @@ struct RoomEnvironmentPalette: Equatable {
         )
     }
 
-    /// Component-wise closeness for the blend: repainting the
-    /// 256×128 env image only once the palette has drifted beyond
-    /// this is imperceptible (it's a smooth gradient) and keeps the
-    /// repaint + PMREM re-convolution off the per-tick path.
+    /// Repaint gate: a 2% drift in a smooth gradient is imperceptible,
+    /// and skipping the repaint skips the PMREM re-convolution too.
     func isClose(to other: RoomEnvironmentPalette, tolerance: CGFloat = 0.02) -> Bool {
         func close(_ a: RoomPaletteColor, _ b: RoomPaletteColor) -> Bool {
             abs(a.red - b.red) <= tolerance && abs(a.green - b.green) <= tolerance
@@ -270,40 +296,36 @@ struct RoomEnvironmentPalette: Equatable {
 
 // MARK: - Time of day
 
-/// Continuous time-of-day lighting. Keyframes anchor the familiar
-/// moments (deep night, sunrise/sunset gold, blue hour, neutral
-/// afternoon); between anchors every value — exposure, light
-/// colors/intensities, grade, and the IBL palette — is lerped with
-/// smoothstep easing so the house breathes through the day instead
-/// of snapping between moods. Adjacent equal anchors form plateaus.
+/// Continuous lighting from the device clock. Anchors sit every
+/// three hours and blend (smoothstep) between neighbours:
+///
+///   00:00 night · 03:00 cool · 06:00 warm · 09:00 slightly warm
+///   12:00 neutral · 15:00 slightly warm · 18:00 warm · 21:00 cool
+///
+/// so midnight is darkest, noon is neutral, and dawn/dusk share the
+/// warm lamplight while late evening / deep night run cool.
 enum RoomTimeOfDay {
     private static let stops: [(hour: Double, mood: RoomLightMood)] = [
         (0.00, .night),
-        (4.50, .night),        // deep night plateau
-        (6.00, .warm),         // sunrise
-        (7.50, .warm),
+        (3.00, .cool),
+        (6.00, .warm),
         (9.00, .slightlyWarm),
-        (10.00, .cool),        // fresh morning
-        (11.00, .neutral),
-        (16.00, .neutral),     // afternoon plateau
-        (17.25, .slightlyWarm),
-        (18.75, .warm),        // sunset
-        (19.75, .slightlyWarm),
-        (20.50, .cool),        // blue hour
-        (22.00, .night),
+        (12.00, .neutral),
+        (15.00, .slightlyWarm),
+        (18.00, .warm),
+        (21.00, .cool),
         (24.00, .night),
     ]
 
-    /// Blended values + palette for an hour of day (0–24, wraps).
     static func blend(atHour hour: Double) -> (values: RoomLightMoodValues, palette: RoomEnvironmentPalette) {
         var h = hour.truncatingRemainder(dividingBy: 24)
         if h < 0 { h += 24 }
-        for i in 0..<(stops.count - 1) {
+        for i in 0 ..< stops.count - 1 {
             let a = stops[i]
             let b = stops[i + 1]
             if h >= a.hour && h < b.hour {
                 let raw = (h - a.hour) / (b.hour - a.hour)
-                let t = CGFloat(raw * raw * (3 - 2 * raw)) // smoothstep
+                let t = CGFloat(raw * raw * (3 - 2 * raw))
                 return (
                     values: a.mood.values.lerped(towards: b.mood.values, by: t),
                     palette: a.mood.palette.lerped(towards: b.mood.palette, by: t)
@@ -313,104 +335,73 @@ enum RoomTimeOfDay {
         return (stops[0].mood.values, stops[0].mood.palette)
     }
 
-    /// Device-local fractional hour right now (0–24).
     static func currentHour(_ date: Date = Date()) -> Double {
         let c = Calendar.current.dateComponents([.hour, .minute, .second], from: date)
         return Double(c.hour ?? 0) + Double(c.minute ?? 0) / 60 + Double(c.second ?? 0) / 3600
     }
 }
 
+// MARK: - Render configuration
+
 struct RoomRenderConfig: Equatable {
-    // HDR tone mapping + grade (SCNCamera). Fixed exposure: the
-    // adaptation histogram can visibly "hunt" while panning between
-    // the bright kitchen and dark bedroom, so it stays off.
+    /// DEBUG master switch: true = custom rig/post below;
+    /// false = SceneKit default lighting, post neutralised.
+    var useCustomLighting = true
+    /// One-time material touch-ups (see RoomMaterialRefinement).
+    var materialRefinement = true
+
+    // Camera post (SCNCamera). Exposure adaptation stays off: the
+    // histogram can visibly hunt between bright kitchen/dark bedroom.
     var wantsHDR = true
-    // Overall lighting mood (see RoomLightMood). Default is the warm
-    // evening lamplight grade.
     var lightMood: RoomLightMood = .warm
-    // Stored exposure, normally driven by lightMood via applyMood.
-    var exposureOffset: CGFloat = 2.55
+    var exposureOffset: CGFloat = 1.80
     var whitePoint: CGFloat = 1.0
 
-    // MSAA (SCNView.antialiasingMode). Temporal/jitter AA are
-    // deliberately not used: they need continuous frames to
-    // accumulate and would smear during drags.
     var antialiasing: RoomAntialiasing = .msaa4
 
-    // Bloom (SCNCamera). The USDZ "Light" material emits at 50×.
-    // Threshold 2.2 keeps ordinary lit surfaces out of the bloom pass;
-    // intensity 0.45 gives the emissive lamps a soft evening halo.
     var bloom = true
     var bloomThreshold: CGFloat = 2.2
-    var bloomIntensity: CGFloat = 0.45
+    var bloomIntensity: CGFloat = 1.00
     var bloomBlurRadius: CGFloat = 4
     var bloomIterationCount = 1
 
-    // Screen-space ambient occlusion (SCNCamera). Radius/bias are
-    // in scene units, so ~0.7 is a tight contact shadow, not a blob.
     var ambientOcclusion = true
     var ssaoIntensity: CGFloat = 1.0
     var ssaoRadius: CGFloat = 0.8
 
-    // Reflections + ambient fill from the environment map
-    // (SCNScene.lightingEnvironment). This is what makes the
-    // metallic mirror/TV/glass materials reflect anything at all.
-    // A realtime radiance probe is never used: it re-renders the
-    // scene into a cubemap every frame.
     var reflections = true
-    var environmentIntensity: CGFloat = 0.28
-    // Palette the env image is painted from (see RoomEnvironment).
-    // Driven by lightMood / time-of-day blend; defaults to warm.
+    var environmentIntensity: CGFloat = 0.25
     var environmentPalette: RoomEnvironmentPalette = RoomLightMood.warm.palette
 
-    // Film grain + cinematic grade (SCNCamera, same HDR post pass).
     var filmGrain = true
     var grainIntensity: CGFloat = 0.12
     var grade = true
+    var contrast: CGFloat = 0.40
+    var saturation: CGFloat = 1.00
+    var vignettingIntensity: CGFloat = 0.60
+    var vignettingPower: CGFloat = 1.25
+    var whiteBalanceTemperature: CGFloat = 0.30
 
-    // Motion blur (SCNCamera). Only exists while the camera moves;
-    // an idle frame has no velocity to blur.
     var motionBlur = true
     var motionBlurIntensity: CGFloat = 0.3
 
-    // Shadows: ONE directional light casts (forward mode, 1 cascade).
     var shadows = true
     var shadowMapSize: CGFloat = 2048
     var shadowRadius: CGFloat = 5
 
-    // Angled rig: warm key high front-right, cool fill low back-left.
-    // Crossed warm/cool directionals are the whole cinematic trick.
-    // Intensities are physical units (SCNLight.intensity for PBR
-    // directionals is illuminance-scale): single digits are invisible
-    // next to the env map. ~1050 models the room and casts readable
-    // shadows; higher values clip surfaces facing the key.
     var angledLights = true
-    var keyIntensity: CGFloat = 1050
-    var fillIntensity: CGFloat = 220
-    // Colors are driven by lightMood (see applyMood below); defaults
-    // match the warm evening mood.
-    var keyColor: CGColor = CGColor(red: 1.0, green: 0.80, blue: 0.54, alpha: 1)
-    var fillColor: CGColor = CGColor(red: 0.50, green: 0.64, blue: 0.98, alpha: 1)
+    var keyIntensity: CGFloat = 400
+    var fillIntensity: CGFloat = 0
+    var keyColor: CGColor = CGColor(red: 1.0, green: 0.74, blue: 0.42, alpha: 1)
+    var fillColor: CGColor = CGColor(red: 0.42, green: 0.58, blue: 0.95, alpha: 1)
 
-    // Cinematic grade values, driven by lightMood. Used only when
-    // wantsHDR + grade are on.
-    var contrast: CGFloat = 0.18
-    var saturation: CGFloat = 0.98
-    var vignettingIntensity: CGFloat = 0.50
-    var vignettingPower: CGFloat = 1.2
-    var whiteBalanceTemperature: CGFloat = 0.08
+    var emissiveLights = true
 
-    /// Copies the selected mood's values into this config's individual
-    /// fields so one picker re-lights everything (key/fill color &
-    /// intensity, env intensity, exposure, grade). Call whenever the
-    /// mood changes; the render pass reads these fields directly.
     mutating func applyMood(_ mood: RoomLightMood) {
         lightMood = mood
         applyValues(mood.values, palette: mood.palette)
     }
 
-    /// Copies a blended value set + palette into the config fields.
-    /// Used by both the discrete moods and the time-of-day blend.
     mutating func applyValues(_ v: RoomLightMoodValues, palette: RoomEnvironmentPalette) {
         exposureOffset = v.exposureOffset
         keyIntensity = v.keyIntensity
@@ -428,9 +419,6 @@ struct RoomRenderConfig: Equatable {
         grainIntensity = v.grainIntensity
     }
 
-    /// Continuous time-of-day lighting (see RoomTimeOfDay). Leaves
-    /// `lightMood` untouched — it remains the last manually picked
-    /// mood for the debug picker.
     mutating func applyTimeOfDay(hour: Double) {
         let blend = RoomTimeOfDay.blend(atHour: hour)
         applyValues(blend.values, palette: blend.palette)
@@ -444,18 +432,18 @@ enum RoomLightingRig {
         let key: SCNNode
         let fill: SCNNode
         let ambient: SCNNode
+        var all: [SCNNode] { [key, fill, ambient] }
     }
 
     static func makeNodes() -> Nodes {
-        // Tungsten-warm key, high front-right, aimed down into the
-        // rooms — lamplight, not daylight.
+        // Warm key, high front-right (lamplight). The only caster.
         let keyLight = SCNLight()
         keyLight.type = .directional
         keyLight.color = CGColor(red: 1.0, green: 0.80, blue: 0.54, alpha: 1)
         keyLight.shadowMode = .forward
         keyLight.shadowCascadeCount = 1
-        // Alpha is the graded shadow-strength lever (forward mode):
-        // RoomView dips it to fade shadows with hiding walls, then restores.
+        // Alpha pinned at 1: shadow strength never varies with wall
+        // visibility (walls cast shown, fading, or hidden).
         keyLight.shadowColor = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
         let key = SCNNode()
         key.name = "RoomKeyLight"
@@ -463,9 +451,7 @@ enum RoomLightingRig {
         key.position = SCNVector3(28, 38, 22)
         key.look(at: SCNVector3(-8, 0, -2))
 
-        // Dusk-blue fill from low back-left (last light through the
-        // windows). Never casts: second shadow maps are the most
-        // expensive line item in the whole rig.
+        // Cool dusk fill, low back-left. Never casts.
         let fillLight = SCNLight()
         fillLight.type = .directional
         fillLight.color = CGColor(red: 0.50, green: 0.64, blue: 0.98, alpha: 1)
@@ -475,9 +461,7 @@ enum RoomLightingRig {
         fill.position = SCNVector3(-30, 14, -24)
         fill.look(at: SCNVector3(-8, 0, -2))
 
-        // Only a fallback for combinations with no key light:
-        // ambient-only lighting is flat, so it stays at 0 whenever
-        // the key light or the environment map is doing the work.
+        // Fallback only, for rig-off + env-off combinations.
         let ambientLight = SCNLight()
         ambientLight.type = .ambient
         ambientLight.color = CGColor(gray: 1, alpha: 1)
@@ -488,35 +472,130 @@ enum RoomLightingRig {
         return Nodes(key: key, fill: fill, ambient: ambient)
     }
 
-    static func add(to scene: SCNScene) -> Nodes {
-        let nodes = makeNodes()
-        scene.rootNode.addChildNode(nodes.key)
-        scene.rootNode.addChildNode(nodes.fill)
-        scene.rootNode.addChildNode(nodes.ambient)
-        return nodes
+    // MARK: Emissive fixtures
+
+    /// One shadowless omni at an emissive bulb mesh. `visibilityScale`
+    /// (min target opacity along the bulb's ancestor chain) makes the
+    /// lamp fade with its room/wall instead of shining from hidden geometry.
+    struct EmissiveLight {
+        let node: SCNNode
+        let source: SCNNode
+        let baseIntensity: CGFloat
+        var visibilityScale: CGFloat = 1
+        /// Visibility-entry indices along `source`'s ancestor chain,
+        /// resolved once after entries are built.
+        var entryIndices: [Int] = []
+    }
+
+    private static let emissiveBaseIntensity: CGFloat = 350
+    private static let emissiveAttenuationStart: CGFloat = 2
+    private static let emissiveAttenuationEnd: CGFloat = 15
+    private static let emissiveLuminanceThreshold: CGFloat = 0.2
+
+    // Each omni illuminates only its own room (omnis cast no shadows,
+    // so nothing else stops spill through walls). Doors belong to the
+    // room they lead into.
+    private static let roomCategoryBits: [String: Int] = [
+        "Livingroom": 1 << 0,
+        "Bedroom": 1 << 1,
+        "Kitchen": 1 << 2,
+        "Bedroom_Door": 1 << 1,
+        "Kitchen_Door": 1 << 2,
+    ]
+
+    /// Attaches one omni per strongly emissive bulb mesh (7 in the
+    /// current model), colored by its emission.
+    static func addEmissiveLights(in root: SCNNode) -> [EmissiveLight] {
+        var bulbs: [(node: SCNNode, roomBit: Int?)] = []
+        func collect(_ node: SCNNode, roomBit: Int?) {
+            let bit = node.name.flatMap { roomCategoryBits[$0] } ?? roomBit
+            if let bit { node.categoryBitMask = bit }
+            if let geometry = node.geometry,
+               geometry.materials.contains(where: { emissionColor(of: $0) != nil }) {
+                bulbs.append((node, bit))
+            }
+            for child in node.childNodes { collect(child, roomBit: bit) }
+        }
+        collect(root, roomBit: nil)
+
+        var lights: [EmissiveLight] = []
+        for bulb in bulbs {
+            guard let geometry = bulb.node.geometry,
+                  let emission = geometry.materials.compactMap({ emissionColor(of: $0) })
+                      .max(by: { $0.strength < $1.strength })
+            else { continue }
+            let light = SCNLight()
+            light.type = .omni
+            light.color = CGColor(red: emission.red, green: emission.green, blue: emission.blue, alpha: 1)
+            light.castsShadow = false
+            light.attenuationStartDistance = emissiveAttenuationStart
+            light.attenuationEndDistance = emissiveAttenuationEnd
+            if let bit = bulb.roomBit { light.categoryBitMask = bit }
+            let node = SCNNode()
+            node.name = "RoomEmissiveLight"
+            node.light = light
+            node.position = bulb.node.boundingSphere.center
+            bulb.node.addChildNode(node)
+            let base = emissiveBaseIntensity * min(emission.strength, 1.5)
+            light.intensity = base
+            lights.append(EmissiveLight(node: node, source: bulb.node, baseIntensity: base))
+        }
+        return lights
+    }
+
+    private static func emissionColor(
+        of material: SCNMaterial
+    ) -> (red: CGFloat, green: CGFloat, blue: CGFloat, strength: CGFloat)? {
+        var best: (red: CGFloat, green: CGFloat, blue: CGFloat, strength: CGFloat)?
+        for property in [material.emission, material.selfIllumination] {
+            guard let components = srgbComponents(of: property.contents) else { continue }
+            let luminance = 0.2126 * components.red + 0.7152 * components.green + 0.0722 * components.blue
+            let strength = luminance * property.intensity
+            guard strength > emissiveLuminanceThreshold else { continue }
+            if best == nil || strength > best!.strength {
+                best = (components.red, components.green, components.blue, strength)
+            }
+        }
+        return best
+    }
+
+    private static func srgbComponents(
+        of contents: Any?
+    ) -> (red: CGFloat, green: CGFloat, blue: CGFloat)? {
+        guard let contents else { return nil }
+        var cgColor: CGColor?
+        if CFGetTypeID(contents as CFTypeRef) == CGColor.typeID {
+            cgColor = contents as! CGColor
+        }
+        #if canImport(UIKit)
+        if cgColor == nil, let color = contents as? UIColor {
+            cgColor = color.cgColor
+        }
+        #endif
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+        if cgColor == nil, let color = contents as? NSColor {
+            cgColor = color.cgColor
+        }
+        #endif
+        guard let cgColor,
+              let converted = cgColor.converted(
+                  to: CGColorSpaceCreateDeviceRGB(), intent: .perceptual, options: nil),
+              let components = converted.components
+        else { return nil }
+        if components.count >= 3 {
+            return (components[0], components[1], components[2])
+        }
+        if components.count >= 1 {
+            return (components[0], components[0], components[0])
+        }
+        return nil
     }
 }
 
 // MARK: - Applying a configuration
 
 enum RoomRenderer {
-    static func apply(
-        _ config: RoomRenderConfig,
-        scene: SCNScene,
-        camera: SCNCamera,
-        rig: RoomLightingRig.Nodes,
-        environmentImage: CGImage
-    ) {
-        applyCamera(config, camera: camera)
-        applyLights(config, rig: rig)
-        scene.lightingEnvironment.contents = config.reflections ? environmentImage : nil
-        scene.lightingEnvironment.intensity = config.reflections ? config.environmentIntensity : 0
-    }
-
-    static func applyCamera(
-        _ config: RoomRenderConfig,
-        camera: SCNCamera
-    ) {
+    static func applyCamera(_ config: RoomRenderConfig, camera: SCNCamera) {
         camera.wantsHDR = config.wantsHDR
         camera.wantsExposureAdaptation = false
         camera.exposureOffset = config.exposureOffset
@@ -538,9 +617,6 @@ enum RoomRenderer {
         camera.grainIsColored = false
 
         // Grade rides the HDR pass, so HDR off means grade off.
-        // Values come from the config's mood-driven fields (see
-        // applyMood); gradeOn gates the pass so mood is irrelevant
-        // when HDR is off.
         let gradeOn = config.grade && config.wantsHDR
         camera.contrast = gradeOn ? config.contrast : 0
         camera.saturation = gradeOn ? config.saturation : 1
@@ -552,52 +628,54 @@ enum RoomRenderer {
         camera.motionBlurIntensity = config.motionBlur ? config.motionBlurIntensity : 0
     }
 
+    /// SceneKit-default look: every post effect off.
+    static func applyDefaultCamera(_ camera: SCNCamera) {
+        camera.wantsHDR = false
+        camera.bloomIntensity = 0
+        camera.screenSpaceAmbientOcclusionIntensity = 0
+        camera.grainIntensity = 0
+        camera.contrast = 0
+        camera.saturation = 1
+        camera.vignettingIntensity = 0
+        camera.vignettingPower = 0
+        camera.whiteBalanceTemperature = 0
+        camera.whiteBalanceTint = 0
+        camera.motionBlurIntensity = 0
+    }
+
     static func applyLights(_ config: RoomRenderConfig, rig: RoomLightingRig.Nodes) {
         let rigOn = config.angledLights
 
         rig.key.light?.color = config.keyColor
         rig.key.light?.intensity = rigOn ? config.keyIntensity : 0
         rig.key.light?.castsShadow = rigOn && config.shadows
-        rig.key.light?.shadowMapSize = CGSize(
-            width: config.shadowMapSize,
-            height: config.shadowMapSize
-        )
-        rig.key.light?.shadowRadius = config.shadowRadius
+        // Only assign when the size actually changes: re-assigning the
+        // same 2048² size on every time-of-day apply risks SceneKit
+        // reallocating the shadow-map render target mid-scrub.
+        let shadowSize = CGSize(width: config.shadowMapSize, height: config.shadowMapSize)
+        if rig.key.light?.shadowMapSize != shadowSize {
+            rig.key.light?.shadowMapSize = shadowSize
+        }
+        if rig.key.light?.shadowRadius != config.shadowRadius {
+            rig.key.light?.shadowRadius = config.shadowRadius
+        }
         rig.key.light?.shadowBias = 0.8
 
         rig.fill.light?.color = config.fillColor
         rig.fill.light?.intensity = rigOn ? config.fillIntensity : 0
         rig.fill.light?.castsShadow = false
 
-        // Ambient only fills the gaps the rig + env map leave: with
-        // the angled lights off and reflections off it is the sole
-        // light (physical units, like the directionals). Whenever
-        // the rig or the env map is on, ambient stays 0 so toggling
-        // the rig off visibly removes the modeled contrast.
-        if rigOn || config.reflections {
-            rig.ambient.light?.intensity = 0
-        } else {
-            rig.ambient.light?.intensity = 1500
-        }
-    }
-
-    static func applyToView(_ config: RoomRenderConfig, view: SCNView) {
-        view.antialiasingMode = config.antialiasing.scnMode
-        view.autoenablesDefaultLighting = false
-        view.preferredFramesPerSecond = 60
-        view.rendersContinuously = false
+        // Ambient only fills the gap when rig and env are both off.
+        rig.ambient.light?.intensity = (rigOn || config.reflections) ? 0 : 1500
     }
 }
 
 // MARK: - Environment image
 
 enum RoomEnvironment {
-    /// Tiny 256×128 lat/long gradient painted with CoreGraphics: a
-    /// bright "window" lobe, cool secondary lobe, horizon band, dark
-    /// floor bounce — all from `palette`. SceneKit convolves this
-    /// into a PMREM-style IBL mip chain on first use. Repainting is
-    /// sub-millisecond; callers gate it on palette drift (see
-    /// RoomEnvironmentPalette.isClose) so the time-of-day blend pays
+    /// Tiny 256×128 lat/long gradient: bright window lobe, cool
+    /// secondary lobe, horizon band, dark floor. Repainting is gated
+    /// on palette drift by the caller, so the time-of-day blend pays
     /// the re-convolution only every few minutes.
     static func makeImage(palette: RoomEnvironmentPalette) -> CGImage {
         let width: CGFloat = 256
@@ -613,16 +691,10 @@ enum RoomEnvironment {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         )!
 
-        // Vertical gradient (CGContext y grows upward from the bottom
-        // of the image data; SceneKit samples the top row as +Y).
-        // Bands: [top, upper horizon, lower horizon, floor].
-        let skyColors = [
-            palette.top.cgColor, palette.upper.cgColor,
-            palette.lower.cgColor, palette.floor.cgColor,
-        ] as CFArray
         let sky = CGGradient(
             colorsSpace: colorSpace,
-            colors: skyColors,
+            colors: [palette.top.cgColor, palette.upper.cgColor,
+                     palette.lower.cgColor, palette.floor.cgColor] as CFArray,
             locations: [0, 0.42, 0.62, 1]
         )!
         context.drawLinearGradient(
@@ -632,11 +704,7 @@ enum RoomEnvironment {
             options: []
         )
 
-        func blob(
-            center: CGPoint,
-            radius: CGFloat,
-            color: CGColor
-        ) {
+        func blob(center: CGPoint, radius: CGFloat, color: CGColor) {
             let transparent = CGColor(colorSpace: colorSpace, components: [0, 0, 0, 0])!
             let gradient = CGGradient(
                 colorsSpace: colorSpace,
@@ -653,18 +721,10 @@ enum RoomEnvironment {
             )
         }
 
-        // Main window/lamp glow (upper left of the map).
-        blob(
-            center: CGPoint(x: width * 0.30, y: height * 0.58),
-            radius: width * palette.mainRadius,
-            color: palette.mainBlob.cgColor
-        )
-        // Secondary window opposite.
-        blob(
-            center: CGPoint(x: width * 0.78, y: height * 0.55),
-            radius: width * palette.secondaryRadius,
-            color: palette.secondaryBlob.cgColor
-        )
+        blob(center: CGPoint(x: width * 0.30, y: height * 0.58),
+             radius: width * palette.mainRadius, color: palette.mainBlob.cgColor)
+        blob(center: CGPoint(x: width * 0.78, y: height * 0.55),
+             radius: width * palette.secondaryRadius, color: palette.secondaryBlob.cgColor)
 
         return context.makeImage()!
     }
@@ -673,43 +733,216 @@ enum RoomEnvironment {
 // MARK: - Material refinement
 
 enum RoomMaterialRefinement {
-    /// One-time PBR touch-ups that cost nothing at runtime:
-    /// the USDZ floors/painting ship at roughness 1.0 (dead matte).
-    /// Dropping textured surfaces to a satin 0.48 lets the key light
-    /// and env map sheen across them like varnished wood, and 4×
-    /// anisotropy keeps floor texture crisp at isometric angles.
-    /// Untextured materials keep their authored USDZ values.
-    static func refine(in root: SCNNode) {
-        var seen = Set<ObjectIdentifier>()
-        refine(node: root, seen: &seen)
+    /// A textured material's authored values, captured once at load
+    /// so the DEBUG toggle can restore them exactly.
+    struct Record {
+        let material: SCNMaterial
+        let isFloor: Bool
+        let roughness: Any?
+        let metalness: Any?
+        let anisotropy: CGFloat
     }
 
-    private static func refine(node: SCNNode, seen: inout Set<ObjectIdentifier>) {
+    /// Captures every textured material (floors flagged by ancestor
+    /// or material name). Pure read; apply separately.
+    static func snapshot(in root: SCNNode) -> [ObjectIdentifier: Record] {
+        var records: [ObjectIdentifier: Record] = [:]
+        collect(node: root, records: &records, inFloor: false)
+        return records
+    }
+
+    private static func collect(
+        node: SCNNode,
+        records: inout [ObjectIdentifier: Record],
+        inFloor: Bool
+    ) {
+        let isFloor = inFloor || (node.name?.lowercased().contains("floor") ?? false)
         if let geometry = node.geometry {
-            for material in geometry.materials where seen.insert(ObjectIdentifier(material)).inserted {
-                guard material.diffuse.contents != nil else { continue }
-                guard isTextured(material) else { continue }
-                material.roughness.contents = NSNumber(value: 0.48)
-                material.diffuse.maxAnisotropy = 4
+            for material in geometry.materials
+            where records[ObjectIdentifier(material)] == nil {
+                guard material.diffuse.contents != nil, isTextured(material) else { continue }
+                let floorMaterial = isFloor
+                    || (material.name?.lowercased().contains("floor") ?? false)
+                records[ObjectIdentifier(material)] = Record(
+                    material: material,
+                    isFloor: floorMaterial,
+                    roughness: material.roughness.contents,
+                    metalness: material.metalness.contents,
+                    anisotropy: material.diffuse.maxAnisotropy
+                )
             }
         }
         for child in node.childNodes {
-            refine(node: child, seen: &seen)
+            collect(node: child, records: &records, inFloor: isFloor)
+        }
+    }
+
+    /// Refined: floors fully matte (authored values include a mirror
+    /// floor whose specular swirls against the camera while dragging),
+    /// other textured surfaces satin 0.48, 4× anisotropy. Unrefined:
+    /// authored values restored verbatim.
+    static func apply(_ snapshot: [ObjectIdentifier: Record], refined: Bool) {
+        for record in snapshot.values {
+            let material = record.material
+            if refined {
+                if record.isFloor {
+                    material.roughness.contents = NSNumber(value: 1.0)
+                    material.metalness.contents = NSNumber(value: 0)
+                } else {
+                    material.roughness.contents = NSNumber(value: 0.48)
+                }
+                material.diffuse.maxAnisotropy = 4
+            } else {
+                material.roughness.contents = record.roughness
+                material.metalness.contents = record.metalness
+                material.diffuse.maxAnisotropy = record.anisotropy
+            }
         }
     }
 
     static func isTextured(_ material: SCNMaterial) -> Bool {
         guard let contents = material.diffuse.contents else { return false }
-        // Material slots hold either a color (untextured) or image data.
+        // Material slots hold either a color or image data. USDZ
+        // textures surface as file URLs on macOS (decoded images
+        // elsewhere), so both must count.
         let typeID = CFGetTypeID(contents as CFTypeRef)
         if typeID == CGImage.typeID || typeID == CFDataGetTypeID() { return true }
-        if contents is NSData { return true }
+        if contents is NSData || contents is NSURL { return true }
         #if canImport(UIKit)
         if contents is UIImage { return true }
         #endif
-        #if canImport(AppKit)
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
         if contents is NSImage { return true }
         #endif
         return false
     }
+}
+
+// MARK: - Camera presets & directions (shared with RoomHarness)
+
+enum RoomNode {
+    static let livingroom = "Livingroom"
+    static let bedroom = "Bedroom"
+    static let kitchen = "Kitchen"
+    static let kitchenDoor = "Kitchen_Door"
+    static let bedroomDoor = "Bedroom_Door"
+
+    static let all: Set<String> = [livingroom, bedroom, kitchen, kitchenDoor, bedroomDoor]
+}
+
+struct CameraConfig {
+    let position: SCNVector3
+    let euler: SCNVector3
+    let orthographicScale: Double
+    let visibleNodes: Set<String>
+    let walls: [WallSide: WallConfig]?
+}
+
+enum WallSide: Int, CaseIterable {
+    case n, s, e, w
+}
+
+struct WallConfig { let nodeNames: [String] }
+
+enum RoomDirection: String {
+    case ne = "NE"
+    case se = "SE"
+    case sw = "SW"
+    case nw = "NW"
+
+    private static let corners: [RoomDirection] = [.ne, .se, .sw, .nw]
+
+    var wallSides: [WallSide] {
+        switch self {
+        case .ne: return [.n, .e]
+        case .nw: return [.n, .w]
+        case .se: return [.s, .e]
+        case .sw: return [.s, .w]
+        }
+    }
+
+    static func from(euler: SCNVector3) -> RoomDirection {
+        let node = SCNNode()
+        node.eulerAngles = euler
+        let up = node.convertVector(SCNVector3(0, 1, 0), to: nil)
+        let angle = Float(atan2(CGFloat(-up.x), CGFloat(-up.y)))
+        let shifted = (angle - Float.pi / 4) / (Float.pi / 2)
+        let raw = Int(round(shifted))
+        let index = ((raw % 4) + 4) % 4
+        return corners[index]
+    }
+
+    /// Continuous per-side hide weights [n, s, e, w] (0 = shown,
+    /// 1 = fully hidden) for the exact bearing, interpolating
+    /// between adjacent corner states with a 15% plateau near each
+    /// corner. E.g. due north: N = 1, E and W each 0.5.
+    static func sideWeights(euler: SCNVector3, using node: SCNNode) -> [Double] {
+        node.eulerAngles = euler
+        let up = node.convertVector(SCNVector3(0, 1, 0), to: nil)
+        let angle = Float(atan2(CGFloat(-up.x), CGFloat(-up.y)))
+        let phase = (angle - Float.pi / 4) / (Float.pi / 2)
+        let segment = Int(floor(phase))
+        let index = ((segment % 4) + 4) % 4
+        var fraction = Double(phase - Float(segment))
+        fraction = min(1, max(0, (fraction - 0.15) / 0.70))
+        var weights = [Double](repeating: 0, count: 4)
+        for side in WallSide.allCases {
+            let start: Double = corners[index].wallSides.contains(side) ? 1 : 0
+            let end: Double = corners[(index + 1) % 4].wallSides.contains(side) ? 1 : 0
+            weights[side.rawValue] = start + (end - start) * fraction
+        }
+        return weights
+    }
+}
+
+enum RoomPresets {
+    static let all: [CameraConfig] = [
+        // Overview: whole house, no wall fading.
+        CameraConfig(
+            position: SCNVector3(-8.5, 14.5, 40),
+            euler: SCNVector3(0, 0, 0),
+            orthographicScale: 60,
+            visibleNodes: RoomNode.all,
+            walls: nil
+        ),
+        // Livingroom
+        CameraConfig(
+            position: SCNVector3(0, 0, 0),
+            euler: SCNVector3(Float.pi / 4, 0, Float.pi / 4),
+            orthographicScale: 50,
+            visibleNodes: [RoomNode.livingroom, RoomNode.kitchenDoor, RoomNode.bedroomDoor],
+            walls: [
+                .n: WallConfig(nodeNames: ["Livingroom_Wall_N", "Livingroom_DisplayShelf", "Bedroom_Door", "Livingroom_WallLight_1"]),
+                .s: WallConfig(nodeNames: ["Livingroom_Wall_S", "Livingroom_MainDoor", "Livingroom_Clock", "Livingroom_WallLight_2", "Livingroom_WallLight_3"]),
+                .e: WallConfig(nodeNames: ["Livingroom_Wall_E", "Livingroom_Window", "Livingroom_TV"]),
+                .w: WallConfig(nodeNames: ["Livingroom_Wall_W", "Livingroom_WallMask", "Kitchen_Door"]),
+            ]
+        ),
+        // Bedroom
+        CameraConfig(
+            position: SCNVector3(0, 29, 0),
+            euler: SCNVector3(Float.pi / 4, 0, Float.pi / 4),
+            orthographicScale: 50,
+            visibleNodes: [RoomNode.bedroom, RoomNode.bedroomDoor],
+            walls: [
+                .n: WallConfig(nodeNames: ["Bedroom_Wall_N", "Bedroom_Mirror", "Bedroom_SillWindow"]),
+                .s: WallConfig(nodeNames: ["Bedroom_Wall_S", "Bedroom_Door", "Bedroom_TargetBoard"]),
+                .e: WallConfig(nodeNames: ["Bedroom_Wall_E"]),
+                .w: WallConfig(nodeNames: ["Bedroom_Wall_W", "Bedroom_DeskWindow", "Bedroom_Painting"]),
+            ]
+        ),
+        // Kitchen
+        CameraConfig(
+            position: SCNVector3(-23, 10, 0),
+            euler: SCNVector3(Float.pi / 4, 0, Float.pi / 4),
+            orthographicScale: 30,
+            visibleNodes: [RoomNode.kitchen, RoomNode.kitchenDoor],
+            walls: [
+                .n: WallConfig(nodeNames: ["Kitchen_Wall_N", "Kitchen_Cabinets"]),
+                .s: WallConfig(nodeNames: ["Kitchen_Wall_S", "Kitchen_Window"]),
+                .e: WallConfig(nodeNames: ["Kitchen_Wall_E", "Kitchen_Fridge", "Kitchen_Door", "Kitchen_WallLight"]),
+                .w: WallConfig(nodeNames: ["Kitchen_Wall_W", "Kitchen_Chimney"]),
+            ]
+        ),
+    ]
 }

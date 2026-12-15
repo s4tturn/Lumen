@@ -1,22 +1,90 @@
+import QuartzCore
 import SwiftUI
 import SceneKit
 
-struct RoomView: View {
-    private static let cameras: [(name: String, config: CameraConfig)] = [
-        ("Overview", Overview.camera),
-        ("Livingroom", Livingroom.camera),
-        ("Bedroom", Bedroom.camera),
-        ("Kitchen", Kitchen.camera)
-    ]
+// MARK: - Lighting Toggle Pill
 
+/// Capsule glass button that switches between SceneKit's default
+/// lighting and the cinematic rig. Icon (cube / cube.fill) sits
+/// left of the state label ("Default" / "Cinematic"); the glyph
+/// morphs and the label crossfades under a critically damped tap
+/// animation — a tap earns no bounce.
+private struct LightingTogglePill: View {
+    @Binding var useCustomLighting: Bool
+    @State private var toggleCount = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button {
+            // Substitution ladder, not removal: crossfade-fast under
+            // Reduce Motion, smooth critically-damped otherwise.
+            withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.35)) {
+                useCustomLighting.toggle()
+            }
+            toggleCount += 1
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: useCustomLighting ? "cube.fill" : "cube")
+                    .font(.system(size: 16, weight: .semibold))
+                    .contentTransition(.symbolEffect(.replace))
+                Text(useCustomLighting ? "Cinematic" : "Default")
+                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                    .contentTransition(.opacity)
+            }
+            .frame(minHeight: 44)
+        }
+        // Native glass style owns material, press squish, specular
+        // and hit area. Never add a second glassEffect on top —
+        // glass cannot sample glass, and it reads as mud.
+        .buttonStyle(.glass)
+        .buttonBorderShape(.capsule)
+        .sensoryFeedback(.selection, trigger: toggleCount)
+        .accessibilityLabel("Lighting style")
+        .accessibilityValue(useCustomLighting ? "Cinematic" : "Default")
+        .accessibilityHint("Switches between cinematic and default lighting")
+    }
+}
+
+// MARK: - Room Glass Container
+//
+// Groups the Room page's glass surfaces (the lighting toggle) into a
+// single GlassEffectContainer so they share one sampling region. This
+// prevents visual disagreement when multiple glass elements are near
+// each other and ensures correct morphing behavior if more glass is
+// added later. Spacing is set to 24 to match the vertical gap between
+// the top toggle and any future glass chrome.
+private struct RoomGlassContainer<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            GlassEffectContainer(spacing: 24) {
+                content
+            }
+        } else {
+            content
+        }
+    }
+}
+
+// MARK: - RoomView
+//
+// One orthographic SceneKit view of the USDZ house. Four camera
+// presets (overview + one per room); dragging spins the camera
+// bearing with momentum physics, which continuously fades the
+// walls facing the viewer. Tapping a room jumps to its preset.
+// All SceneKit state lives in the coordinator; SwiftUI only owns
+// the selected preset, the render config, and (DEBUG) the panel.
+
+struct RoomView: View {
     @State private var selectedCamera = 0
+    /// Synced by the coordinator when a spin comes to rest (and on
+    /// preset jumps); only feeds the DEBUG bearing label.
     @State private var zRotation: Float = 0
-    @State private var inertiaToken = 0
     @State private var renderConfig: RoomRenderConfig
-    @State private var showRenderPanel = false
-    // Time-of-day lighting: blended continuously from the device
-    // clock (see RoomTimeOfDay). `previewHour` is a DEBUG scrubber
-    // override; nil means follow the clock.
+    @State private var showDebugPanel = false
+    // Time-of-day lighting follows the device clock; `previewHour`
+    // is a DEBUG scrubber override (nil = follow the clock).
     @State private var timeOfDayEnabled = true
     @State private var previewHour: Double?
     @State private var clockHour: Double
@@ -24,8 +92,7 @@ struct RoomView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
-        // Start already blended to the current hour — no warm flash
-        // on launch at night.
+        // Start already blended to the current hour — no warm flash.
         let hour = RoomTimeOfDay.currentHour()
         var config = RoomRenderConfig()
         config.applyTimeOfDay(hour: hour)
@@ -33,76 +100,39 @@ struct RoomView: View {
         _clockHour = State(initialValue: hour)
     }
 
-    private var direction: RoomDirection {
-        let euler = Self.cameras[selectedCamera].config.euler
-        return RoomDirection.from(
-            euler: SCNVector3(euler.x, euler.y, euler.z + zRotation)
-        )
-    }
-
-    // Continuous per-side hide weights (0 = shown, 1 = fully hidden),
-    // interpolated between corner states with a 15% plateau near corners.
-    private var wallHideWeights: [WallSide: Double] {
-        RoomDirection.sideWeights(
-            euler: SCNVector3(
-                Self.cameras[selectedCamera].config.euler.x,
-                Self.cameras[selectedCamera].config.euler.y,
-                Self.cameras[selectedCamera].config.euler.z + zRotation
-            )
-        )
-    }
-
-    /// Recomputes the time-of-day blend from the device clock.
-    /// Runs on a 30s timer and on foreground return; each run is a
-    /// handful of property sets + at most one drawn frame (the env
-    /// image only repaints when its palette actually drifted).
-    private func refreshTimeBlend() {
-        let hour = RoomTimeOfDay.currentHour()
-        clockHour = hour
-        guard timeOfDayEnabled, previewHour == nil else { return }
-        renderConfig.applyTimeOfDay(hour: hour)
-    }
-
     var body: some View {
         GeometryReader { geo in
-            let radius = min(geo.size.width, geo.size.height) * 0.60
-
             ZStack {
-                SceneKitView(
-                    index: selectedCamera,
-                    config: Self.cameras[selectedCamera].config,
-                    zRotation: zRotation,
-                    inertiaToken: inertiaToken,
-                    wallHideWeights: wallHideWeights,
+                SceneKitBridge(
+                    presetIndex: selectedCamera,
+                    preset: RoomPresets.all[selectedCamera],
                     renderConfig: renderConfig,
                     selection: $selectedCamera,
-                    dragRotation: $zRotation,
-                    dragRelease: $inertiaToken,
-                    touchRadius: radius
+                    zRotation: $zRotation,
+                    touchRadius: min(geo.size.width, geo.size.height) * 0.60
                 )
                 .ignoresSafeArea()
                 .background(Color.black)
 
-                #if DEBUG
                 VStack {
-                    Text(direction.rawValue)
-                        .font(.system(.headline, design: .monospaced))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(.black.opacity(0.5), in: Capsule())
-                        .padding(.top, 50)
-                        .allowsHitTesting(false)
-
+                    HStack {
+                        RoomGlassContainer {
+                            LightingTogglePill(useCustomLighting: $renderConfig.useCustomLighting)
+                        }
+                        Spacer()
+                    }
+                    .padding(.top, 60)
+                    .padding(.horizontal, 16)
                     Spacer()
                 }
 
-                renderDebugPanel
+                #if DEBUG
+                debugOverlay
                 #endif
             }
         }
-        // 30s tick: re-blend from the clock. Invisible cost while
-        // idle (one frame per tick; env repaint gated on drift).
+        // 30s tick: re-blend from the clock. Idle cost is one
+        // comparison per tick; the env image only repaints on drift.
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
@@ -114,13 +144,47 @@ struct RoomView: View {
         }
     }
 
+    private func refreshTimeBlend() {
+        let hour = RoomTimeOfDay.currentHour()
+        clockHour = hour
+        guard timeOfDayEnabled, previewHour == nil else { return }
+        renderConfig.applyTimeOfDay(hour: hour)
+    }
+
     #if DEBUG
-    private var renderDebugPanel: some View {
+    private var debugOverlay: some View {
+        ZStack(alignment: .top) {
+            VStack {
+                Text(direction.rawValue)
+                    .font(.system(.headline, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.5), in: Capsule())
+                    .padding(.top, 50)
+                    .allowsHitTesting(false)
+
+                Spacer()
+            }
+
+            debugPanel
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+
+    private var direction: RoomDirection {
+        let euler = RoomPresets.all[selectedCamera].euler
+        return RoomDirection.from(
+            euler: SCNVector3(euler.x, euler.y, euler.z + zRotation)
+        )
+    }
+
+    private var debugPanel: some View {
         VStack(alignment: .trailing, spacing: 8) {
             Button {
-                withAnimation(.snappy) { showRenderPanel.toggle() }
+                withAnimation(.snappy) { showDebugPanel.toggle() }
             } label: {
-                Label("Render", systemImage: "camera.aperture")
+                Label("Room", systemImage: "camera.aperture")
                     .font(.system(.caption, design: .monospaced).weight(.semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)
@@ -130,58 +194,70 @@ struct RoomView: View {
             .padding(.top, 50)
             .padding(.trailing, 16)
 
-            if showRenderPanel {
+            if showDebugPanel {
                 VStack(alignment: .leading, spacing: 6) {
-                    Toggle("Time of day", isOn: $timeOfDayEnabled)
-                        .onChange(of: timeOfDayEnabled) { _, enabled in
-                            if enabled {
-                                renderConfig.applyTimeOfDay(hour: previewHour ?? clockHour)
+                    // Master switch: custom rig/post vs SceneKit default.
+                    Picker("Lighting", selection: $renderConfig.useCustomLighting) {
+                        Text("Custom").tag(true)
+                        Text("Default").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle("Time of day", isOn: $timeOfDayEnabled)
+                            .onChange(of: timeOfDayEnabled) { _, enabled in
+                                if enabled {
+                                    renderConfig.applyTimeOfDay(hour: previewHour ?? clockHour)
+                                }
+                            }
+
+                        if timeOfDayEnabled {
+                            HStack(spacing: 8) {
+                                Slider(value: hourBinding, in: 0...24, step: 0.05)
+                                Text(hourText)
+                                    .frame(width: 44, alignment: .trailing)
+                            }
+                            Button("Use current time") {
+                                previewHour = nil
+                                refreshTimeBlend()
                             }
                         }
 
-                    if timeOfDayEnabled {
-                        HStack(spacing: 8) {
-                            Slider(value: hourBinding, in: 0...24, step: 0.05)
-                            Text(hourText)
-                                .frame(width: 44, alignment: .trailing)
+                        Picker("Mood", selection: lightMoodBinding) {
+                            ForEach(RoomLightMood.allCases, id: \.self) { mood in
+                                Text(mood.rawValue).tag(mood)
+                            }
                         }
-                        Button("Use current time") {
-                            previewHour = nil
-                            refreshTimeBlend()
+                        .pickerStyle(.menu)
+                        .disabled(timeOfDayEnabled)
+
+                        debugToggle("HDR + tonemap", \.wantsHDR)
+                        debugToggle("Ambient occlusion", \.ambientOcclusion)
+                        debugToggle("Bloom", \.bloom)
+                        debugToggle("Reflections (IBL)", \.reflections)
+                        debugToggle("Film grain", \.filmGrain)
+                        debugToggle("Cinematic grade", \.grade)
+                        debugToggle("Motion blur", \.motionBlur)
+                        debugToggle("Matte floors", \.materialRefinement)
+                        debugToggle("Angled lights", \.angledLights)
+                        debugToggle("Emissive lights", \.emissiveLights)
+                        debugToggle("Shadows", \.shadows)
+
+                        Picker("Antialiasing", selection: configBinding(\.antialiasing)) {
+                            ForEach(RoomAntialiasing.allCases, id: \.self) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
                         }
-                    }
+                        .pickerStyle(.segmented)
 
-                    Picker("Lighting", selection: lightMoodBinding) {
-                        ForEach(RoomLightMood.allCases, id: \.self) { mood in
-                            Text(mood.rawValue).tag(mood)
+                        Picker("Shadow map", selection: configBinding(\.shadowMapSize)) {
+                            Text("1024").tag(CGFloat(1024))
+                            Text("2048").tag(CGFloat(2048))
                         }
+                        .pickerStyle(.segmented)
+                        .disabled(!renderConfig.shadows)
                     }
-                    .pickerStyle(.menu)
-                    .disabled(timeOfDayEnabled)
-
-                    debugToggle("HDR + tonemap", \.wantsHDR)
-                    debugToggle("Ambient occlusion", \.ambientOcclusion)
-                    debugToggle("Bloom", \.bloom)
-                    debugToggle("Reflections (IBL)", \.reflections)
-                    debugToggle("Film grain", \.filmGrain)
-                    debugToggle("Cinematic grade", \.grade)
-                    debugToggle("Motion blur", \.motionBlur)
-                    debugToggle("Angled lights", \.angledLights)
-                    debugToggle("Shadows", \.shadows)
-
-                    Picker("Antialiasing", selection: configBinding(\.antialiasing)) {
-                        ForEach(RoomAntialiasing.allCases, id: \.self) { mode in
-                            Text(mode.rawValue).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-
-                    Picker("Shadow map", selection: configBinding(\.shadowMapSize)) {
-                        Text("1024").tag(CGFloat(1024))
-                        Text("2048").tag(CGFloat(2048))
-                    }
-                    .pickerStyle(.segmented)
-                    .disabled(!renderConfig.shadows)
+                    .disabled(!renderConfig.useCustomLighting)
                 }
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.white)
@@ -191,14 +267,18 @@ struct RoomView: View {
                 .padding(.trailing, 16)
                 .tint(.white)
             }
-
-            Spacer()
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     private func debugToggle(_ title: String, _ keyPath: WritableKeyPath<RoomRenderConfig, Bool>) -> some View {
         Toggle(title, isOn: configBinding(keyPath))
+    }
+
+    private func configBinding<Value>(_ keyPath: WritableKeyPath<RoomRenderConfig, Value>) -> Binding<Value> {
+        Binding(
+            get: { renderConfig[keyPath: keyPath] },
+            set: { renderConfig[keyPath: keyPath] = $0 }
+        )
     }
 
     // Copying mood values into the config fields is essential: a plain
@@ -210,8 +290,6 @@ struct RoomView: View {
         )
     }
 
-    // Debug time scrubber: dragging previews that hour live; a nil
-    // previewHour means "follow the device clock".
     private var hourBinding: Binding<Double> {
         Binding(
             get: { previewHour ?? clockHour },
@@ -225,516 +303,668 @@ struct RoomView: View {
         let mm = Int((h - Double(hh)) * 60)
         return String(format: "%02d:%02d", hh, mm)
     }
-
-    private func configBinding<Value>(_ keyPath: WritableKeyPath<RoomRenderConfig, Value>) -> Binding<Value> {
-        Binding(
-            get: { renderConfig[keyPath: keyPath] },
-            set: { newValue in
-                renderConfig[keyPath: keyPath] = newValue
-            }
-        )
-    }
     #endif
 }
 
-
+// MARK: - SceneKit bridge
 
 private final class ModelPanGestureRecognizer: UIPanGestureRecognizer {
     private(set) var startPoint: CGPoint = .zero
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)
-        if let touch = touches.first, let view = view {
+        if let touch = touches.first, let view {
             startPoint = touch.location(in: view)
         }
     }
 }
 
-private struct SceneKitView: UIViewRepresentable {
-    let index: Int
-    let config: CameraConfig
-    let zRotation: Float
-    let inertiaToken: Int
-    let wallHideWeights: [WallSide: Double]
+private struct SceneKitBridge: UIViewRepresentable {
+    let presetIndex: Int
+    let preset: CameraConfig
     let renderConfig: RoomRenderConfig
     @Binding var selection: Int
-    @Binding var dragRotation: Float
-    @Binding var dragRelease: Int
+    @Binding var zRotation: Float
     let touchRadius: CGFloat
 
-    private static let roomPresetIndex: [String: Int] = [
-        RoomNode.livingroom: 1,
-        RoomNode.bedroom: 2,
-        RoomNode.kitchen: 3
-    ]
+    // Opacity floor for wall entries: SceneKit's shadow pass
+    // alpha-tests opacity (any value > 0 casts full-strength), so a
+    // hidden wall keeps casting while the deferred
+    // colorBufferWriteMask = [] makes it invisible in the color pass.
+    static let shadowOpacityFloor = 0.001
+    static let presetDuration: TimeInterval = 1.2
 
     func makeUIView(context: Context) -> SCNView {
+        let coordinator = context.coordinator
+        coordinator.selection = $selection
+        coordinator.zRotation = $zRotation
+        coordinator.touchRadius = touchRadius
+        coordinator.currentPresetIndex = presetIndex
+
         let scnView = SCNView()
         scnView.backgroundColor = .black
-        RoomRenderer.applyToView(renderConfig, view: scnView)
+        coordinator.scnView = scnView
 
         let scene = SCNScene()
         scnView.scene = scene
+        coordinator.scene = scene
 
         if let url = Bundle.main.url(forResource: "Room", withExtension: "usdz"),
            let roomScene = try? SCNScene(url: url, options: nil) {
-            scene.rootNode.addChildNode(roomScene.rootNode)
-            context.coordinator.modelRoot = roomScene.rootNode
-            RoomMaterialRefinement.refine(in: roomScene.rootNode)
-            let bounds = roomScene.rootNode.boundingSphere
-            context.coordinator.boundsCenter = bounds.center
-            context.coordinator.boundsRadius = bounds.radius
-            for name in RoomNode.all {
-                if let node = roomScene.rootNode.childNode(withName: name, recursively: true) {
-                    context.coordinator.roomNodes[name] = node
-                    Self.registerMaterials(for: node, name: name, in: context.coordinator)
-                }
-            }
+            let modelRoot = roomScene.rootNode
+            scene.rootNode.addChildNode(modelRoot)
+            coordinator.modelRoot = modelRoot
+            let bounds = modelRoot.boundingSphere
+            coordinator.boundsCenter = bounds.center
+            coordinator.boundsRadius = bounds.radius
+            coordinator.buildState(in: modelRoot)
         }
 
-        context.coordinator.rig = RoomLightingRig.add(to: scene)
-        context.coordinator.environmentImage = RoomEnvironment.makeImage(palette: renderConfig.environmentPalette)
-        context.coordinator.appliedEnvironmentPalette = renderConfig.environmentPalette
+        coordinator.rig = RoomLightingRig.makeNodes()
+        coordinator.rig?.all.forEach { scene.rootNode.addChildNode($0) }
+        coordinator.environmentImage = RoomEnvironment.makeImage(palette: renderConfig.environmentPalette)
+        coordinator.appliedPalette = renderConfig.environmentPalette
 
-        let cam = SCNNode()
-        cam.camera = SCNCamera()
-        cam.camera?.usesOrthographicProjection = true
-        Self.applyDepthRange(cam.camera, config: config, in: context.coordinator)
-        cam.camera?.orthographicScale = config.orthographicScale
-        cam.position = config.position
-        cam.eulerAngles = euler(config: config, zRotation: zRotation)
-        scene.rootNode.addChildNode(cam)
-        scnView.pointOfView = cam
+        let cameraNode = SCNNode()
+        let camera = SCNCamera()
+        camera.usesOrthographicProjection = true
+        cameraNode.camera = camera
+        cameraNode.position = preset.position
+        cameraNode.eulerAngles = euler(preset: preset, angle: 0)
+        camera.orthographicScale = preset.orthographicScale
+        scene.rootNode.addChildNode(cameraNode)
+        scnView.pointOfView = cameraNode
+        coordinator.cameraNode = cameraNode
+        coordinator.applyDepthRange(preset: preset)
 
-        context.coordinator.cameraNode = cam
-        context.coordinator.sceneRef = scene
-        context.coordinator.scnView = scnView
-        Self.applyRenderConfig(renderConfig, config: config, in: context.coordinator)
-
-        context.coordinator.cameraNode = cam
-        context.coordinator.currentIndex = index
-        context.coordinator.currentZRotation = zRotation
-        context.coordinator.currentInertiaToken = inertiaToken
-        let resolvedWeights = Self.resolvedHideWeights(wallHideWeights, config: config)
-        context.coordinator.wallHideWeights = resolvedWeights
-        context.coordinator.selection = $selection
-        context.coordinator.dragRotation = $dragRotation
-        context.coordinator.dragRelease = $dragRelease
-        context.coordinator.touchRadius = touchRadius
-        Self.resolveWallNodes(Set(resolvedWeights.keys), in: context.coordinator)
-        Self.applyVisibility(
-            visibleNodes: config.visibleNodes,
-            wallHideWeights: resolvedWeights,
-            in: context.coordinator,
+        // Initial look, then initial visibility (no fade at load).
+        coordinator.applyRenderConfig(renderConfig)
+        coordinator.applyVisibility(
+            presetIndex: presetIndex,
+            weights: coordinator.sideWeights(preset: preset, angle: 0),
             fadeDuration: 0
         )
 
-        let pan = ModelPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
-        pan.delegate = context.coordinator
+        let pan = ModelPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.delegate = coordinator
         scnView.addGestureRecognizer(pan)
 
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
-        tap.delegate = context.coordinator
+        let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleTap(_:)))
+        tap.delegate = coordinator
         tap.require(toFail: pan)
         scnView.addGestureRecognizer(tap)
+
         return scnView
     }
 
     func updateUIView(_ uiView: SCNView, context: Context) {
-        context.coordinator.selection = $selection
-        context.coordinator.dragRotation = $dragRotation
-        context.coordinator.dragRelease = $dragRelease
-        context.coordinator.touchRadius = touchRadius
+        let coordinator = context.coordinator
+        coordinator.selection = $selection
+        coordinator.zRotation = $zRotation
+        coordinator.touchRadius = touchRadius
 
-        let renderChanged = context.coordinator.currentRenderConfig != renderConfig
-        if renderChanged {
-            Self.applyRenderConfig(renderConfig, config: config, in: context.coordinator)
-            RoomRenderer.applyToView(renderConfig, view: uiView)
-            uiView.setNeedsDisplay()
+        if coordinator.currentRenderConfig != renderConfig {
+            coordinator.applyRenderConfig(renderConfig)
         }
 
-        let presetChanged = context.coordinator.currentIndex != index
-        let rotationChanged = context.coordinator.currentZRotation != zRotation
-        let inertiaChanged = context.coordinator.currentInertiaToken != inertiaToken
-        let resolvedWeights = Self.resolvedHideWeights(wallHideWeights, config: config)
-        let weightsChanged = context.coordinator.wallHideWeights != resolvedWeights
-        guard presetChanged || rotationChanged || weightsChanged else { return }
+        guard coordinator.currentPresetIndex != presetIndex else { return }
+        coordinator.currentPresetIndex = presetIndex
 
-        if presetChanged || rotationChanged {
-            context.coordinator.currentIndex = index
-            context.coordinator.currentZRotation = zRotation
-            context.coordinator.currentInertiaToken = inertiaToken
+        // A preset jump ends any free spin; the physics angle
+        // carries over as the new preset's starting bearing.
+        coordinator.resetPhysics()
+        coordinator.applyDepthRange(preset: preset)
 
-            if presetChanged {
-                // Depth range jumps with the preset; outside the
-                // transaction so it does not animate.
-                Self.applyDepthRange(
-                    context.coordinator.cameraNode?.camera,
-                    config: config,
-                    in: context.coordinator
-                )
-            }
+        let weights = coordinator.sideWeights(preset: preset, angle: coordinator.angle)
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = Self.presetDuration
+        SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        coordinator.cameraNode?.position = preset.position
+        coordinator.cameraNode?.eulerAngles = euler(preset: preset, angle: coordinator.angle)
+        coordinator.cameraNode?.camera?.orthographicScale = preset.orthographicScale
+        coordinator.applyVisibility(presetIndex: presetIndex, weights: weights, fadeDuration: Self.presetDuration)
+        SCNTransaction.commit()
 
-            let cameraDuration = presetChanged
-                ? RoomMotion.presetDuration
-                : (inertiaChanged ? RoomMotion.settleDuration : 0)
-            SCNTransaction.begin()
-            SCNTransaction.animationDuration = cameraDuration
-            SCNTransaction.animationTimingFunction = presetChanged
-                ? RoomMotion.presetCurve
-                : (inertiaChanged ? RoomMotion.settleCurve : RoomMotion.immediateCurve)
-            context.coordinator.cameraNode?.position = config.position
-            context.coordinator.cameraNode?.eulerAngles = euler(config: config, zRotation: zRotation)
-            context.coordinator.cameraNode?.camera?.orthographicScale = config.orthographicScale
-            Self.applyVisibility(
-                visibleNodes: config.visibleNodes,
-                wallHideWeights: context.coordinator.wallHideWeights,
-                in: context.coordinator,
-                fadeDuration: cameraDuration
-            )
-            SCNTransaction.commit()
-        }
-
-        if weightsChanged {
-            context.coordinator.wallHideWeights = resolvedWeights
-            Self.resolveWallNodes(Set(resolvedWeights.keys), in: context.coordinator)
-            // Duration follows the camera move: preset/settle animate
-            // alongside it; a live drag uses duration 0 so wall opacity
-            // scrubs 1:1 with the finger through intermediate weights.
-            let duration: TimeInterval = presetChanged
-                ? RoomMotion.presetDuration
-                : (inertiaChanged ? RoomMotion.settleDuration : 0)
-            SCNTransaction.begin()
-            SCNTransaction.animationDuration = duration
-            SCNTransaction.animationTimingFunction = presetChanged
-                ? RoomMotion.presetCurve
-                : (inertiaChanged ? RoomMotion.settleCurve : RoomMotion.immediateCurve)
-            Self.applyVisibility(
-                visibleNodes: config.visibleNodes,
-                wallHideWeights: resolvedWeights,
-                in: context.coordinator,
-                fadeDuration: duration
-            )
-            SCNTransaction.commit()
-        }
+        coordinator.zRotation?.wrappedValue = coordinator.angle
     }
 
-    private func euler(config: CameraConfig, zRotation: Float) -> SCNVector3 {
-        SCNVector3(config.euler.x, config.euler.y, config.euler.z + zRotation)
-    }
-
-    // Tight depth range fitted to the loaded model. The previous
-    // ±1000 wasted most depth precision; SSAO and motion blur read
-    // depth, so fitting the range is free quality for them.
-    private static func applyDepthRange(
-        _ camera: SCNCamera?,
-        config: CameraConfig,
-        in coordinator: Coordinator
-    ) {
-        guard let camera else { return }
-        let range = Double(depthRange(config: config, in: coordinator))
-        camera.zNear = -range
-        camera.zFar = range
-    }
-
-    private static func depthRange(config: CameraConfig, in coordinator: Coordinator) -> Float {
-        guard coordinator.boundsRadius > 0 else { return 1000 }
-        let dx = config.position.x - coordinator.boundsCenter.x
-        let dy = config.position.y - coordinator.boundsCenter.y
-        let dz = config.position.z - coordinator.boundsCenter.z
-        let distance = sqrt(dx * dx + dy * dy + dz * dz)
-        return distance + coordinator.boundsRadius + 15
-    }
-
-    private static func applyRenderConfig(
-        _ renderConfig: RoomRenderConfig,
-        config: CameraConfig,
-        in coordinator: Coordinator
-    ) {
-        guard let scene = coordinator.sceneRef,
-              let camera = coordinator.cameraNode?.camera,
-              let rig = coordinator.rig
-        else { return }
-        // Repaint the env image only when its palette has drifted
-        // beyond tolerance. The time-of-day blend moves the palette
-        // continuously; a 2% step in a smooth gradient is
-        // imperceptible, and this keeps the repaint + PMREM
-        // re-convolution off the per-tick path (every few minutes).
-        let paletteDrifted = coordinator.appliedEnvironmentPalette.map {
-            !$0.isClose(to: renderConfig.environmentPalette)
-        } ?? true
-        if paletteDrifted {
-            coordinator.environmentImage = RoomEnvironment.makeImage(palette: renderConfig.environmentPalette)
-            coordinator.appliedEnvironmentPalette = renderConfig.environmentPalette
-        }
-        guard let environmentImage = coordinator.environmentImage else { return }
-        RoomRenderer.apply(
-            renderConfig,
-            scene: scene,
-            camera: camera,
-            rig: rig,
-            environmentImage: environmentImage
-        )
-        coordinator.currentRenderConfig = renderConfig
-    }
-
-    /// Resolves per-side hide weights → per-node-name weights for this
-    /// camera config (names absent from the config get weight 0).
-    private static func resolvedHideWeights(
-        _ sideWeights: [WallSide: Double],
-        config: CameraConfig
-    ) -> [String: Double] {
-        guard let walls = config.walls else { return [:] }
-        var result: [String: Double] = [:]
-        for (side, wallConfig) in walls {
-            let weight = sideWeights[side] ?? 0
-            for name in wallConfig.nodeNames {
-                result[name] = weight
-            }
-        }
-        return result
-    }
-
-    private static func resolveWallNodes(_ names: Set<String>, in coordinator: Coordinator) {
-        for name in names where coordinator.wallNodes[name] == nil {
-            if let node = coordinator.modelRoot?.childNode(withName: name, recursively: true) {
-                node.castsShadow = true
-                coordinator.wallNodes[name] = node
-                registerMaterials(for: node, name: name, in: coordinator)
-            }
-        }
-    }
-
-    /// Caches a subtree's materials once, at load/resolve time.
-    /// All 241 USDZ materials are unique instances, so per-node
-    /// material lists never fight over shared state.
-    private static func registerMaterials(for node: SCNNode, name: String, in coordinator: Coordinator) {
-        guard coordinator.allMaterialsByNode[name] == nil else { return }
-        var all: [SCNMaterial] = []
-        var textured: [SCNMaterial] = []
-        collectMaterials(node, all: &all, textured: &textured)
-        coordinator.allMaterialsByNode[name] = all
-        coordinator.texturedMaterialsByNode[name] = textured
-    }
-
-    private static func collectMaterials(_ node: SCNNode, all: inout [SCNMaterial], textured: inout [SCNMaterial]) {
-        if let geometry = node.geometry {
-            for material in geometry.materials {
-                all.append(material)
-                if RoomMaterialRefinement.isTextured(material) {
-                    textured.append(material)
-                }
-            }
-        }
-        for child in node.childNodes {
-            collectMaterials(child, all: &all, textured: &textured)
-        }
-    }
-
-    private static func depth(of node: SCNNode) -> Int {
-        var result = 0
-        var current = node.parent
-        while let parent = current {
-            result += 1
-            current = parent.parent
-        }
-        return result
-    }
-
-    // A node's target opacity combines both effects: the focused-room set
-    // (binary) and its wall's continuous hide weight (0...1 by camera
-    // bearing — see RoomDirection.sideWeights). A shown door can still be
-    // faded out by wall state.
-    //
-    // Fading: node.opacity animates inside the caller's SCNTransaction, and so
-    // does material.transparency for textured materials (floors, painting).
-    // Textured PBR materials do not reliably inherit ancestor node opacity,
-    // which is why the floors used to cut out instantly while furniture
-    // faded — the material fade guarantees they follow the same curve.
-    //
-    // Hidden objects still cast shadows via material.colorBufferWriteMask = [].
-    // That mask is NOT animatable, so it is only applied after the fade
-    // completes (deferred below); applying it up front would cut objects
-    // out at the first frame. Showing always restores the mask immediately
-    // so the fade-in is visible from frame one.
-    //
-    // Shadows: SceneKit's shadow pass only alpha-tests opacity/transparency
-    // (binary — any opacity > 0 casts a full-strength shadow), so a fading
-    // wall's shadow cannot track its transparency per-object, and there is
-    // no per-object shadow-opacity property. The one graded lever is the
-    // key light's animatable shadowColor alpha: on any visibility change we
-    // dip it to 0 across the fade (shadows melt out with the walls instead
-    // of cutting out when opacity hits 0), hold newly-showing entries out
-    // of the shadow map, and restore alpha once the fade settles so the
-    // remaining shadows fade back in. Net effect: shadows fade out/in
-    // smoothly with wall transparency instead of popping.
-    private static func applyVisibility(
-        visibleNodes: Set<String>,
-        wallHideWeights: [String: Double],
-        in coordinator: Coordinator,
-        fadeDuration: TimeInterval
-    ) {
-        coordinator.visibilityGeneration += 1
-        let generation = coordinator.visibilityGeneration
-        coordinator.pendingMaskWorkItem?.cancel()
-        coordinator.pendingMaskWorkItem = nil
-
-        var nodes = coordinator.roomNodes
-        for (name, node) in coordinator.wallNodes { nodes[name] = node }
-
-        // Ancestors first, descendants last: a wall/door entry must win
-        // over its room entry for the materials in its own subtree.
-        let entries = nodes.keys.sorted {
-            depth(of: nodes[$0]!) < depth(of: nodes[$1]!)
-        }.map { name -> (name: String, node: SCNNode, targetOpacity: Double) in
-            let node = nodes[name]!
-            let focusAllows = !RoomNode.all.contains(name) || visibleNodes.contains(name)
-            let hideWeight = wallHideWeights[name] ?? 0
-            let targetOpacity = focusAllows ? min(1, max(0, 1 - hideWeight)) : 0
-            return (name, node, targetOpacity)
-        }
-
-        var hiddenNames: [String] = []
-        var shownToggleNames: [String] = []
-        var anyToggle = false
-        var newOpacities: [String: Double] = [:]
-        for entry in entries {
-            let previousOpacity = coordinator.targetOpacities[entry.name] ?? entry.targetOpacity
-            let changed = coordinator.visibilityInitialized
-                && abs(previousOpacity - entry.targetOpacity) > 0.0005
-            if changed { anyToggle = true }
-            let showingToggle = coordinator.visibilityInitialized
-                && previousOpacity <= 0.0005 && entry.targetOpacity > 0.0005
-            entry.node.opacity = CGFloat(entry.targetOpacity)
-            if showingToggle && fadeDuration > 0 {
-                // Newly showing: keep it out of the shadow map until the
-                // fade completes (restored in the deferred block), so its
-                // shadow fades in with the global restore below instead of
-                // popping in at full strength while still transparent.
-                entry.node.castsShadow = false
-                shownToggleNames.append(entry.name)
-            } else {
-                entry.node.castsShadow = true
-            }
-            if entry.targetOpacity > 0.0005 {
-                setColorBufferWriteMask(show: true, for: entry.name, in: coordinator)
-            } else {
-                hiddenNames.append(entry.name)
-            }
-            for material in coordinator.texturedMaterialsByNode[entry.name] ?? [] {
-                material.transparency = entry.targetOpacity
-            }
-            newOpacities[entry.name] = entry.targetOpacity
-        }
-        coordinator.targetOpacities = newOpacities
-        coordinator.visibilityInitialized = true
-
-        // Shadow-alpha dip (see header comment). Runs inside the caller's
-        // SCNTransaction, so it follows the same curve/duration as the
-        // opacity fade. With no toggle, ensure alpha is heading back to 1
-        // (covers a cancelled restore from a superseded fade).
-        let keyLight = coordinator.rig?.key.light
-        if fadeDuration > 0 {
-            let targetAlpha: CGFloat = anyToggle ? 0 : 1
-            keyLight?.shadowColor = CGColor(red: 0, green: 0, blue: 0, alpha: targetAlpha)
-        } else {
-            keyLight?.shadowColor = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
-        }
-
-        guard !hiddenNames.isEmpty || anyToggle else { return }
-
-        if fadeDuration <= 0 {
-            for name in hiddenNames {
-                setColorBufferWriteMask(show: false, for: name, in: coordinator)
-            }
-            return
-        }
-
-        let workItem = DispatchWorkItem { [weak coordinator] in
-            guard let coordinator else { return }
-            MainActor.assumeIsolated {
-                guard coordinator.visibilityGeneration == generation else { return }
-                coordinator.pendingMaskWorkItem = nil
-                for name in hiddenNames {
-                    setColorBufferWriteMask(show: false, for: name, in: coordinator)
-                    (coordinator.wallNodes[name] ?? coordinator.roomNodes[name])?.castsShadow = false
-                }
-                for name in shownToggleNames {
-                    (coordinator.wallNodes[name] ?? coordinator.roomNodes[name])?.castsShadow = true
-                }
-                coordinator.scnView?.setNeedsDisplay()
-                if anyToggle {
-                    // Fade completes: bring shadows back over a short
-                    // restore so remaining/new shadows melt in smoothly.
-                    SCNTransaction.begin()
-                    SCNTransaction.animationDuration = min(fadeDuration, 0.35)
-                    SCNTransaction.animationTimingFunction = RoomMotion.presetCurve
-                    coordinator.rig?.key.light?.shadowColor = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
-                    SCNTransaction.commit()
-                }
-            }
-        }
-        coordinator.pendingMaskWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + fadeDuration, execute: workItem)
-    }
-
-    private static func setColorBufferWriteMask(show: Bool, for name: String, in coordinator: Coordinator) {
-        let mask: SCNColorMask = show ? [.red, .green, .blue, .alpha] : []
-        if let materials = coordinator.allMaterialsByNode[name] {
-            for material in materials {
-                material.colorBufferWriteMask = mask
-            }
-            return
-        }
-        guard let node = coordinator.wallNodes[name] ?? coordinator.roomNodes[name] else { return }
-        applyColorBufferWriteMask(node, shouldShow: show)
-    }
-
-    private static func applyColorBufferWriteMask(_ node: SCNNode, shouldShow: Bool) {
-        let mask: SCNColorMask = shouldShow ? [.red, .green, .blue, .alpha] : []
-        if let geometry = node.geometry {
-            for material in geometry.materials {
-                material.colorBufferWriteMask = mask
-            }
-        }
-        for child in node.childNodes {
-            applyColorBufferWriteMask(child, shouldShow: shouldShow)
-        }
+    private func euler(preset: CameraConfig, angle: Float) -> SCNVector3 {
+        SCNVector3(preset.euler.x, preset.euler.y, preset.euler.z + angle)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     @MainActor
-    class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        // Scene graph
+        var scnView: SCNView?
+        var scene: SCNScene?
         var cameraNode: SCNNode?
-        var sceneRef: SCNScene?
-        weak var scnView: SCNView?
-        var rig: RoomLightingRig.Nodes?
-        var environmentImage: CGImage?
-        var appliedEnvironmentPalette: RoomEnvironmentPalette?
-        var boundsCenter: SCNVector3 = SCNVector3(0, 0, 0)
-        var boundsRadius: Float = 0
-        var currentRenderConfig: RoomRenderConfig?
-        var currentIndex: Int?
-        var currentZRotation: Float?
-        var currentInertiaToken: Int?
         var modelRoot: SCNNode?
-        var roomNodes: [String: SCNNode] = [:]
-        var wallNodes: [String: SCNNode] = [:]
-        var allMaterialsByNode: [String: [SCNMaterial]] = [:]
-        var texturedMaterialsByNode: [String: [SCNMaterial]] = [:]
-        var visibilityGeneration = 0
-        var pendingMaskWorkItem: DispatchWorkItem?
-        var targetOpacities: [String: Double] = [:]
-        var visibilityInitialized = false
-        var wallHideWeights: [String: Double] = [:]
+        var rig: RoomLightingRig.Nodes?
+        var emissiveLights: [RoomLightingRig.EmissiveLight] = []
+        var materialSnapshot: [ObjectIdentifier: RoomMaterialRefinement.Record] = [:]
+        var refinementApplied = false
+        var environmentImage: CGImage?
+        var appliedPalette: RoomEnvironmentPalette?
+        /// Env-repaint throttle state (see applyRenderConfig): at
+        /// most one IBL repaint + PMREM convolution per interval,
+        /// with a trailing repaint so the settled palette always lands.
+        private var lastEnvRepaintTime: CFTimeInterval = 0
+        private var pendingEnvWorkItem: DispatchWorkItem?
+        private var envReflectionsApplied: Bool?
+        private let envRepaintInterval: CFTimeInterval = 0.15
+        var boundsCenter = SCNVector3(0, 0, 0)
+        var boundsRadius: Float = 0
+
+        // Visibility (built once at load; see buildState)
+        private(set) var entries: [VisibilityEntry] = []
+        private var entryIndexByName: [String: Int] = [:]
+        private var tapTargets: [ObjectIdentifier: Int] = [:]
+        private var visibilityGeneration = 0
+        private var pendingMaskWorkItem: DispatchWorkItem?
+
+        struct VisibilityEntry {
+            let node: SCNNode
+            let isWall: Bool
+            /// Room/door name for the focus test; nil for pure walls.
+            let roomName: String?
+            /// Wall side per preset index (nil = no fade in that preset).
+            let sides: [WallSide?]
+            let allMaterials: [SCNMaterial]
+            let texturedMaterials: [SCNMaterial]
+            var lastTarget: Double = -1
+            var maskShown = false
+        }
+
+        // Applied state
+        var currentRenderConfig: RoomRenderConfig?
+        var currentPresetIndex = 0
         var selection: Binding<Int>?
-        var dragRotation: Binding<Float>?
-        var dragRelease: Binding<Int>?
+        var zRotation: Binding<Float>?
         var touchRadius: CGFloat = 0
 
-        private var panStartRotation: Float = 0
+        // Momentum physics (the only drag model). While the finger
+        // is down the bearing is a damped spring (ζ = 0.9, stiffness
+        // 200) toward the finger target, with the finger's smoothed
+        // velocity fed forward into damping so tracking has no lag;
+        // after release it free-spins with exponential friction.
+        // Integrated on a display link that runs only while the
+        // finger is down or still spinning — at rest the cost is 0.
+        private static let dragSensitivity: Float = 0.003
+        private static let movingFactor: Float = 200
+        private static let maxSpeed: Float = 8
+        private static let restFriction: Float = 2
+
+        private(set) var angle: Float = 0
+        private var omega: Float = 0
+        private var fingerDown = false
+        private var fingerTarget: Float = 0
+        private var fingerTargetVelocity: Float = 0
+        private var panStartTarget: Float = 0
         private var panStartX: CGFloat = 0
+        private var lastPanTime: TimeInterval = 0
+        private var displayLink: CADisplayLink?
+        private var lastTickTimestamp: TimeInterval = 0
+        private let bearingNode = SCNNode()
+
+        // MARK: Load-time state building
+
+        /// Resolves rooms + every preset's wall groups, collects
+        /// materials, builds visibility entries (ancestors first so
+        /// a wall/door entry wins over its room entry for materials
+        /// in its subtree), snapshots materials for refinement,
+        /// and attaches emissive omnis with resolved entry chains.
+        func buildState(in modelRoot: SCNNode) {
+            var roomNodes: [String: SCNNode] = [:]
+            for name in RoomNode.all {
+                if let node = modelRoot.childNode(withName: name, recursively: true) {
+                    roomNodes[name] = node
+                }
+            }
+
+            // Wall node names are preset-scoped: a door can be the
+            // north wall in one preset and the south wall in another.
+            var wallNames = Set<String>()
+            var sidesByName: [String: [WallSide?]] = [:]
+            for (presetIdx, preset) in RoomPresets.all.enumerated() {
+                guard let walls = preset.walls else { continue }
+                for (side, wallConfig) in walls {
+                    for name in wallConfig.nodeNames {
+                        wallNames.insert(name)
+                        if sidesByName[name] == nil {
+                            sidesByName[name] = [WallSide?](repeating: nil, count: RoomPresets.all.count)
+                        }
+                        sidesByName[name]?[presetIdx] = side
+                    }
+                }
+            }
+
+            var wallNodes: [String: SCNNode] = [:]
+            for name in wallNames {
+                if let node = modelRoot.childNode(withName: name, recursively: true) {
+                    node.castsShadow = true
+                    wallNodes[name] = node
+                }
+            }
+
+            var merged = roomNodes
+            for (name, node) in wallNodes { merged[name] = node }
+
+            let sortedNames = merged.keys.sorted {
+                depth(of: merged[$0]!) < depth(of: merged[$1]!)
+            }
+            entries = sortedNames.map { name in
+                var all: [SCNMaterial] = []
+                var textured: [SCNMaterial] = []
+                collectMaterials(merged[name]!, all: &all, textured: &textured)
+                return VisibilityEntry(
+                    node: merged[name]!,
+                    isWall: wallNodes[name] != nil,
+                    roomName: RoomNode.all.contains(name) ? name : nil,
+                    sides: sidesByName[name] ?? [WallSide?](
+                        repeating: nil, count: RoomPresets.all.count),
+                    allMaterials: all,
+                    texturedMaterials: textured
+                )
+            }
+            entryIndexByName = Dictionary(
+                uniqueKeysWithValues: sortedNames.enumerated().map { ($1, $0) })
+
+            let roomPresetIndex: [String: Int] = [
+                RoomNode.livingroom: 1,
+                RoomNode.bedroom: 2,
+                RoomNode.kitchen: 3,
+            ]
+            for (name, presetIdx) in roomPresetIndex {
+                if let node = roomNodes[name] {
+                    tapTargets[ObjectIdentifier(node)] = presetIdx
+                }
+            }
+
+            materialSnapshot = RoomMaterialRefinement.snapshot(in: modelRoot)
+
+            emissiveLights = RoomLightingRig.addEmissiveLights(in: modelRoot)
+            for i in emissiveLights.indices {
+                var indices: [Int] = []
+                var ancestor: SCNNode? = emissiveLights[i].source
+                while let current = ancestor {
+                    if let name = current.name, let idx = entryIndexByName[name] {
+                        indices.append(idx)
+                    }
+                    ancestor = current.parent
+                }
+                emissiveLights[i].entryIndices = indices
+            }
+        }
+
+        private func depth(of node: SCNNode) -> Int {
+            var result = 0
+            var current = node.parent
+            while let parent = current {
+                result += 1
+                current = parent.parent
+            }
+            return result
+        }
+
+        private func collectMaterials(
+            _ node: SCNNode,
+            all: inout [SCNMaterial],
+            textured: inout [SCNMaterial]
+        ) {
+            if let geometry = node.geometry {
+                for material in geometry.materials {
+                    all.append(material)
+                    if RoomMaterialRefinement.isTextured(material) {
+                        textured.append(material)
+                    }
+                }
+            }
+            for child in node.childNodes {
+                collectMaterials(child, all: &all, textured: &textured)
+            }
+        }
+
+        // MARK: Render configuration
+
+        func applyRenderConfig(_ config: RoomRenderConfig) {
+            currentRenderConfig = config
+            guard let scnView, let scene, let camera = cameraNode?.camera else { return }
+
+            // One-time view traits: only assign on change. Re-assigning
+            // antialiasingMode/preferredFramesPerSecond on every
+            // time-of-day tick is at best wasted work mid-scrub.
+            if scnView.antialiasingMode != config.antialiasing.scnMode {
+                scnView.antialiasingMode = config.antialiasing.scnMode
+            }
+            if scnView.autoenablesDefaultLighting == config.useCustomLighting {
+                scnView.autoenablesDefaultLighting = !config.useCustomLighting
+            }
+            if scnView.preferredFramesPerSecond != 60 {
+                scnView.preferredFramesPerSecond = 60
+            }
+            if scnView.rendersContinuously {
+                scnView.rendersContinuously = false
+            }
+
+            if config.useCustomLighting {
+                // Rig + emissive nodes must be in the graph (they are
+                // removed entirely in default mode — a present-but-off
+                // light suppresses SceneKit's automatic default light).
+                if let rig {
+                    for node in rig.all where node.parent == nil {
+                        scene.rootNode.addChildNode(node)
+                    }
+                }
+                for emissive in emissiveLights where emissive.node.parent == nil {
+                    emissive.source.addChildNode(emissive.node)
+                }
+
+                // Environment: repaint + PMREM-convolve at most once
+                // per `envRepaintInterval`, trailing included. During
+                // a time scrub the lights/exposure/grade still update
+                // every detent (cheap uniforms + one render), but IBL
+                // reflections — subtle in this matte room — catch up
+                // at a throttled rate instead of reconvolving per
+                // detent. The 30s clock tick always repaints instantly.
+                // Contents are assigned only when the image or the
+                // reflections toggle actually changes; re-assigning the
+                // same CGImage every apply risks a reconvolution each time.
+                let drifted = appliedPalette.map {
+                    !$0.isClose(to: config.environmentPalette)
+                } ?? true
+                if drifted {
+                    if CACurrentMediaTime() - lastEnvRepaintTime >= envRepaintInterval {
+                        repaintEnvironment(palette: config.environmentPalette)
+                    } else {
+                        scheduleEnvironmentRepaint()
+                    }
+                }
+                if envReflectionsApplied != config.reflections {
+                    scene.lightingEnvironment.contents = config.reflections ? environmentImage : nil
+                    envReflectionsApplied = config.reflections
+                }
+                let targetEnvIntensity: CGFloat = config.reflections ? config.environmentIntensity : 0
+                if scene.lightingEnvironment.intensity != targetEnvIntensity {
+                    scene.lightingEnvironment.intensity = targetEnvIntensity
+                }
+
+                RoomRenderer.applyCamera(config, camera: camera)
+                if let rig {
+                    RoomRenderer.applyLights(config, rig: rig)
+                }
+                emissiveLightsEnabled = config.emissiveLights
+                applyEmissiveIntensities()
+            } else {
+                rig?.all.forEach { $0.removeFromParentNode() }
+                emissiveLights.forEach { $0.node.removeFromParentNode() }
+                if envReflectionsApplied != false {
+                    scene.lightingEnvironment.contents = nil
+                    envReflectionsApplied = false
+                }
+                if scene.lightingEnvironment.intensity != 0 {
+                    scene.lightingEnvironment.intensity = 0
+                }
+                RoomRenderer.applyDefaultCamera(camera)
+            }
+
+            let wantRefined = config.useCustomLighting && config.materialRefinement
+            if wantRefined != refinementApplied {
+                RoomMaterialRefinement.apply(materialSnapshot, refined: wantRefined)
+                refinementApplied = wantRefined
+            }
+
+            scnView.setNeedsDisplay()
+        }
+
+        /// Repaints the IBL gradient and (when reflections are live)
+        /// hands it to SceneKit. Callers gate the rate; this stays
+        /// the single place that touches `lightingEnvironment.contents`.
+        private func repaintEnvironment(palette: RoomEnvironmentPalette) {
+            environmentImage = RoomEnvironment.makeImage(palette: palette)
+            appliedPalette = palette
+            lastEnvRepaintTime = CACurrentMediaTime()
+            pendingEnvWorkItem?.cancel()
+            pendingEnvWorkItem = nil
+            if envReflectionsApplied == true {
+                scene?.lightingEnvironment.contents = environmentImage
+                scnView?.setNeedsDisplay()
+            }
+        }
+
+        /// Trailing-edge repaint: if scrubbing outruns the throttle,
+        /// land the settled palette once the interval elapses.
+        private func scheduleEnvironmentRepaint() {
+            guard pendingEnvWorkItem == nil else { return }
+            let delay = max(envRepaintInterval - (CACurrentMediaTime() - lastEnvRepaintTime), 0)
+            let workItem = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                MainActor.assumeIsolated {
+                    pendingEnvWorkItem = nil
+                    guard let config = currentRenderConfig, config.useCustomLighting else { return }
+                    let drifted = appliedPalette.map {
+                        !$0.isClose(to: config.environmentPalette)
+                    } ?? true
+                    if drifted {
+                        repaintEnvironment(palette: config.environmentPalette)
+                    }
+                }
+            }
+            pendingEnvWorkItem = workItem
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
+        }
+
+        private var emissiveLightsEnabled = true
+
+        private func applyEmissiveIntensities() {
+            for emissive in emissiveLights {
+                emissive.node.light?.intensity = emissiveLightsEnabled
+                    ? emissive.baseIntensity * emissive.visibilityScale
+                    : 0
+            }
+        }
+
+        // MARK: Camera helpers
+
+        /// Tight depth range fitted to the loaded model. The previous
+        /// ±1000 wasted depth precision that SSAO/motion blur read.
+        func applyDepthRange(preset: CameraConfig) {
+            guard let camera = cameraNode?.camera, boundsRadius > 0 else { return }
+            let dx = preset.position.x - boundsCenter.x
+            let dy = preset.position.y - boundsCenter.y
+            let dz = preset.position.z - boundsCenter.z
+            let range = sqrt(dx * dx + dy * dy + dz * dz) + boundsRadius + 15
+            camera.zNear = -Double(range)
+            camera.zFar = Double(range)
+        }
+
+        /// Per-side hide weights [n, s, e, w] for a bearing; the
+        /// overview preset (no walls) always gets zeros.
+        func sideWeights(preset: CameraConfig, angle: Float) -> [Double] {
+            guard preset.walls != nil else { return [0, 0, 0, 0] }
+            let euler = SCNVector3(
+                preset.euler.x, preset.euler.y, preset.euler.z + angle)
+            return RoomDirection.sideWeights(euler: euler, using: bearingNode)
+        }
+
+        // MARK: Visibility
+        //
+        // Target opacity = focused-room set (binary) × wall bearing
+        // weight (continuous). node.opacity animates inside the
+        // caller's SCNTransaction; textured materials fade via
+        // material.transparency because PBR materials don't reliably
+        // inherit ancestor opacity. The colorBufferWriteMask = []
+        // finish is not animatable, so it is deferred until the fade
+        // completes (DispatchWorkItem); showing restores it at once.
+        // Walls' effective opacity is floored above the shadow pass's
+        // alpha test, so wall shadows never vary with bearing.
+
+        func applyVisibility(presetIndex: Int, weights: [Double], fadeDuration: TimeInterval) {
+            let visibleNodes = RoomPresets.all[presetIndex].visibleNodes
+            var hiddenIndices: [Int] = []
+            var anyChanged = false
+
+            for index in entries.indices {
+                let entry = entries[index]
+                var target = 1.0
+                if let roomName = entry.roomName, !visibleNodes.contains(roomName) {
+                    target = 0
+                } else if let side = entry.sides[presetIndex] {
+                    target = 1 - weights[side.rawValue]
+                }
+                // Unchanged entries cost one comparison per pass;
+                // during a drag only the fading walls change.
+                if abs(target - entry.lastTarget) < 0.0001 { continue }
+                anyChanged = true
+
+                let effective = entry.isWall
+                    ? max(target, SceneKitBridge.shadowOpacityFloor)
+                    : target
+                entry.node.opacity = CGFloat(effective)
+                if !entry.node.castsShadow { entry.node.castsShadow = true }
+                if target > 0.0005 {
+                    if !entry.maskShown {
+                        setMask(show: true, entry: entry)
+                        entries[index].maskShown = true
+                    }
+                } else if entry.maskShown || entry.lastTarget < 0 {
+                    hiddenIndices.append(index)
+                }
+                for material in entry.texturedMaterials {
+                    material.transparency = CGFloat(effective)
+                }
+                entries[index].lastTarget = target
+            }
+
+            guard anyChanged else { return }
+
+            // Any change invalidates a pending deferred mask.
+            visibilityGeneration += 1
+            let generation = visibilityGeneration
+            pendingMaskWorkItem?.cancel()
+            pendingMaskWorkItem = nil
+
+            // Lamps fade with their room/wall: scale by the minimum
+            // target along the bulb's ancestor chain.
+            if !emissiveLights.isEmpty {
+                for index in emissiveLights.indices {
+                    var scale: Double = 1
+                    for entryIndex in emissiveLights[index].entryIndices {
+                        scale = min(scale, entries[entryIndex].lastTarget)
+                    }
+                    emissiveLights[index].visibilityScale = CGFloat(max(scale, 0))
+                }
+                applyEmissiveIntensities()
+            }
+
+            guard !hiddenIndices.isEmpty else { return }
+            if fadeDuration <= 0 {
+                finishHide(hiddenIndices)
+                return
+            }
+            let workItem = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                MainActor.assumeIsolated {
+                    guard self.visibilityGeneration == generation else { return }
+                    self.pendingMaskWorkItem = nil
+                    self.finishHide(hiddenIndices)
+                    self.scnView?.setNeedsDisplay()
+                }
+            }
+            pendingMaskWorkItem = workItem
+            DispatchQueue.main.asyncAfter(deadline: .now() + fadeDuration, execute: workItem)
+        }
+
+        private func finishHide(_ indices: [Int]) {
+            for index in indices {
+                let entry = entries[index]
+                setMask(show: false, entry: entry)
+                if !entry.isWall {
+                    entry.node.castsShadow = false
+                }
+                entries[index].maskShown = false
+            }
+        }
+
+        private func setMask(show: Bool, entry: VisibilityEntry) {
+            let mask: SCNColorMask = show ? [.red, .green, .blue, .alpha] : []
+            for material in entry.allMaterials {
+                material.colorBufferWriteMask = mask
+            }
+        }
+
+        // MARK: Momentum physics
+
+        func resetPhysics() {
+            fingerDown = false
+            omega = 0
+            fingerTarget = angle
+            fingerTargetVelocity = 0
+            stopPhysicsLoop()
+        }
+
+        private func startPhysicsLoop() {
+            guard displayLink == nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(physicsTick(_:)))
+            // 60Hz preferred: the full HDR post chain redraws per
+            // tick, and 60 is a rate the device holds without
+            // thermal/memory dips (120 halves the headroom).
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 60)
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+            lastTickTimestamp = 0
+        }
+
+        private func stopPhysicsLoop() {
+            displayLink?.invalidate()
+            displayLink = nil
+        }
+
+        @objc private func physicsTick(_ link: CADisplayLink) {
+            let dt: TimeInterval
+            if lastTickTimestamp > 0 {
+                dt = min(max(link.timestamp - lastTickTimestamp, 0), 0.05)
+            } else {
+                dt = 0
+            }
+            lastTickTimestamp = link.timestamp
+            guard dt > 0 else { return }
+            let step = Float(dt)
+
+            if fingerDown {
+                let damping = 2 * sqrt(Self.movingFactor) * 0.9
+                let accel = Self.movingFactor * (fingerTarget - angle)
+                    - damping * (omega - fingerTargetVelocity)
+                omega += accel * step
+            } else {
+                omega *= exp(-Self.restFriction * step)
+            }
+            omega = min(max(omega, -Self.maxSpeed), Self.maxSpeed)
+            let previousAngle = angle
+            angle += omega * step
+
+            // Direct drive: no binding write, no transaction, no
+            // updateUIView round-trip per frame. The binding syncs
+            // once, at rest (below).
+            if abs(angle - previousAngle) > 1e-7 {
+                let preset = RoomPresets.all[currentPresetIndex]
+                cameraNode?.eulerAngles = SCNVector3(
+                    preset.euler.x, preset.euler.y, preset.euler.z + angle)
+                applyVisibility(
+                    presetIndex: currentPresetIndex,
+                    weights: sideWeights(preset: preset, angle: angle),
+                    fadeDuration: 0
+                )
+            }
+            if !fingerDown && abs(omega) < 0.01 {
+                omega = 0
+                stopPhysicsLoop()
+                zRotation?.wrappedValue = angle
+            }
+        }
+
+        // MARK: Gestures
 
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard let view = recognizer.view else { return false }
@@ -745,19 +975,39 @@ private struct SceneKitView: UIViewRepresentable {
         }
 
         @objc func handlePan(_ recognizer: ModelPanGestureRecognizer) {
-            guard let view = recognizer.view as? SCNView, let dragRotation else { return }
+            guard let view = recognizer.view as? SCNView else { return }
             switch recognizer.state {
             case .began:
-                panStartRotation = dragRotation.wrappedValue
+                // Grab (possibly mid-spin): momentum carries over —
+                // `angle` is authoritative mid-spin.
+                fingerDown = true
+                fingerTarget = angle
+                fingerTargetVelocity = 0
+                panStartTarget = angle
                 panStartX = recognizer.location(in: view).x
+                lastPanTime = CACurrentMediaTime()
+                startPhysicsLoop()
             case .changed:
-                let dx = recognizer.location(in: view).x - panStartX
-                dragRotation.wrappedValue = panStartRotation - Float(dx) * RoomMotion.dragSensitivity
-            case .ended:
-                let settled = panStartRotation
-                    - Float(recognizer.location(in: view).x - panStartX) * RoomMotion.dragSensitivity
-                dragRotation.wrappedValue = settled + RoomMotion.settleAngle(for: recognizer.velocity(in: view).x)
-                dragRelease?.wrappedValue += 1
+                let newTarget = panStartTarget
+                    - Float(recognizer.location(in: view).x - panStartX) * Self.dragSensitivity
+                let now = CACurrentMediaTime()
+                let dt = max(Float(now - lastPanTime), 0.001)
+                lastPanTime = now
+                let instantVelocity = (newTarget - fingerTarget) / dt
+                let blend = min(dt * 30, 1)
+                fingerTargetVelocity += (instantVelocity - fingerTargetVelocity) * blend
+                fingerTargetVelocity = min(
+                    max(fingerTargetVelocity, -2 * Self.maxSpeed), 2 * Self.maxSpeed)
+                fingerTarget = newTarget
+            case .ended, .cancelled:
+                // Release: no target jump — current angular velocity
+                // spins down through friction in physicsTick.
+                fingerDown = false
+                if abs(omega) < 0.01 {
+                    omega = 0
+                    stopPhysicsLoop()
+                    zRotation?.wrappedValue = angle
+                }
             default:
                 break
             }
@@ -767,11 +1017,9 @@ private struct SceneKitView: UIViewRepresentable {
             guard let view = recognizer.view as? SCNView, let selection else { return }
             for hit in view.hitTest(recognizer.location(in: view), options: nil) {
                 var node: SCNNode? = hit.node
-                var visible = true
                 while let current = node {
-                    if current.opacity < 0.01 { visible = false; break }
-                    if let name = roomNodes.first(where: { $0.value === current })?.key,
-                       let target = SceneKitView.roomPresetIndex[name], visible {
+                    if current.opacity < 0.01 { break }
+                    if let target = tapTargets[ObjectIdentifier(current)] {
                         selection.wrappedValue = selection.wrappedValue == target ? 0 : target
                         return
                     }
@@ -780,160 +1028,6 @@ private struct SceneKitView: UIViewRepresentable {
             }
         }
     }
-}
-
-// MARK: - RoomConfig types (inline for completeness)
-
-enum RoomNode {
-    static let livingroom = "Livingroom"
-    static let bedroom = "Bedroom"
-    static let kitchen = "Kitchen"
-    static let kitchenDoor = "Kitchen_Door"
-    static let bedroomDoor = "Bedroom_Door"
-
-    static let all: Set<String> = [livingroom, bedroom, kitchen, kitchenDoor, bedroomDoor]
-}
-
-struct CameraConfig {
-    let position: SCNVector3
-    let euler: SCNVector3
-    let orthographicScale: Double
-    let visibleNodes: Set<String>
-    let walls: [WallSide: WallConfig]?
-}
-
-enum WallSide { case n, s, e, w }
-
-struct WallConfig { let nodeNames: [String] }
-
-enum RoomDirection: String {
-    case ne = "NE"
-    case se = "SE"
-    case sw = "SW"
-    case nw = "NW"
-
-    private static let corners: [RoomDirection] = [.ne, .se, .sw, .nw]
-
-    var wallSides: [WallSide] {
-        switch self {
-        case .ne: return [.n, .e]
-        case .nw: return [.n, .w]
-        case .se: return [.s, .e]
-        case .sw: return [.s, .w]
-        }
-    }
-
-    static func from(euler: SCNVector3) -> RoomDirection {
-        let node = SCNNode()
-        node.eulerAngles = euler
-        let up = node.convertVector(SCNVector3(0, 1, 0), to: nil)
-        let angle = atan2(-up.x, -up.y)
-        let raw = Int(round((angle - Float.pi / 4) / (Float.pi / 2)))
-        let index = ((raw % 4) + 4) % 4
-        return corners[index]
-    }
-
-    /// Continuous per-side hide weights (0 = shown, 1 = fully hidden) for
-    /// the exact camera bearing, interpolating between adjacent corner
-    /// states instead of snapping to the nearest corner. Each corner's
-    /// state holds within 15% of the segment ends (walls start fading
-    /// about 15% away from their corners) and transitions linearly across
-    /// the middle. Examples: at NE exactly, N+E = 1 and S/W = 0; midway
-    /// between NW and NE (due north), N = 1 with E and W each at 0.5.
-    static func sideWeights(euler: SCNVector3) -> [WallSide: Double] {
-        let node = SCNNode()
-        node.eulerAngles = euler
-        let up = node.convertVector(SCNVector3(0, 1, 0), to: nil)
-        let angle = atan2(-up.x, -up.y)
-        // Same corner indexing as from(): integer part picks the segment,
-        // fraction is progress from one corner toward the next.
-        let phase = (angle - Float.pi / 4) / (Float.pi / 2)
-        let segment = Int(floor(phase))
-        let index = ((segment % 4) + 4) % 4
-        var fraction = Double(phase - Float(segment))
-        fraction = min(1, max(0, (fraction - 0.15) / 0.70))
-        let fromSides = corners[index].wallSides
-        let toSides = corners[(index + 1) % 4].wallSides
-        var weights: [WallSide: Double] = [:]
-        for side: WallSide in [.n, .s, .e, .w] {
-            let start: Double = fromSides.contains(side) ? 1 : 0
-            let end: Double = toSides.contains(side) ? 1 : 0
-            weights[side] = start + (end - start) * fraction
-        }
-        return weights
-    }
-}
-
-enum RoomMotion {
-    static let dragSensitivity: Float = 0.005
-    static let settleTimeConstant: Float = 0.06
-    static let settleDuration: TimeInterval = 0.25
-    static let presetDuration: TimeInterval = 1.2
-
-    static let settleCurve = CAMediaTimingFunction(controlPoints: 1.0 / 3.0, 1.0, 1.0, 1.0)
-    static let presetCurve = CAMediaTimingFunction(name: .easeInEaseOut)
-    static let immediateCurve = CAMediaTimingFunction(name: .linear)
-
-    static func settleAngle(for velocity: CGFloat) -> Float {
-        Float(-velocity) * dragSensitivity * settleTimeConstant
-    }
-}
-
-// MARK: - Camera Presets
-
-enum Overview {
-    static let camera = CameraConfig(
-        position: SCNVector3(-8.5, 14.5, 40),
-        euler: SCNVector3(0, 0, 0),
-        orthographicScale: 60,
-        visibleNodes: RoomNode.all,
-        walls: nil
-    )
-}
-
-enum Livingroom {
-    static let camera = CameraConfig(
-        position: SCNVector3(0, 0, 0),
-        euler: SCNVector3(Float.pi / 4, 0, Float.pi / 4),
-        orthographicScale: 50,
-        visibleNodes: [RoomNode.livingroom, RoomNode.kitchenDoor, RoomNode.bedroomDoor],
-        walls: [.n: WallN.objects, .s: WallS.objects, .e: WallE.objects, .w: WallW.objects]
-    )
-
-    enum WallN { static let objects = WallConfig(nodeNames: ["Livingroom_Wall_N", "Livingroom_DisplayShelf", "Bedroom_Door"]) }
-    enum WallS { static let objects = WallConfig(nodeNames: ["Livingroom_Wall_S", "Livingroom_MainDoor", "Livingroom_Clock"]) }
-    enum WallE { static let objects = WallConfig(nodeNames: ["Livingroom_Wall_E", "Livingroom_Window", "Livingroom_TV"]) }
-    enum WallW { static let objects = WallConfig(nodeNames: ["Livingroom_Wall_W", "Livingroom_WallMask", "Kitchen_Door"]) }
-}
-
-enum Bedroom {
-    static let camera = CameraConfig(
-        position: SCNVector3(0, 29, 0),
-        euler: SCNVector3(Float.pi / 4, 0, Float.pi / 4),
-        orthographicScale: 50,
-        visibleNodes: [RoomNode.bedroom, RoomNode.bedroomDoor],
-        walls: [.n: WallN.objects, .s: WallS.objects, .e: WallE.objects, .w: WallW.objects]
-    )
-
-    enum WallN { static let objects = WallConfig(nodeNames: ["Bedroom_Wall_N", "Bedroom_Mirror", "Bedroom_SillWindow"]) }
-    enum WallS { static let objects = WallConfig(nodeNames: ["Bedroom_Wall_S", "Bedroom_Door", "Bedroom_TargetBoard"]) }
-    enum WallE { static let objects = WallConfig(nodeNames: ["Bedroom_Wall_E"]) }
-    enum WallW { static let objects = WallConfig(nodeNames: ["Bedroom_Wall_W", "Bedroom_DeskWindow", "Bedroom_Painting"]) }
-}
-
-enum Kitchen {
-    static let camera = CameraConfig(
-        position: SCNVector3(-23, 10, 0),
-        euler: SCNVector3(Float.pi / 4, 0, Float.pi / 4),
-        orthographicScale: 30,
-        visibleNodes: [RoomNode.kitchen, RoomNode.kitchenDoor],
-        walls: [.n: WallN.objects, .s: WallS.objects, .e: WallE.objects, .w: WallW.objects]
-    )
-
-    enum WallN { static let objects = WallConfig(nodeNames: ["Kitchen_Wall_N", "Kitchen_Cabinets"]) }
-    enum WallS { static let objects = WallConfig(nodeNames: ["Kitchen_Wall_S", "Kitchen_Window"]) }
-    enum WallE { static let objects = WallConfig(nodeNames: ["Kitchen_Wall_E", "Kitchen_Fridge", "Kitchen_Door"]) }
-    enum WallW { static let objects = WallConfig(nodeNames: ["Kitchen_Wall_W", "Kitchen_Chimney"]) }
 }
 
 #Preview { RoomView() }

@@ -77,3 +77,28 @@ open ./build/Build/Products/Debug-maccatalyst/Lumen.app
 - **`@Environment`**: `BreathingState`, `CollectionStore`, `CollectionFocus` (current task ID)
 - **`@State`/`@Observable`**: per-view controllers (`NavigationController`, `CollectionsModel`, `BreatheView` state)
 - **Keychain**: `KeychainStore` (generic password, syncable, `kSecAttrAccessibleWhenUnlocked`)
+
+## # RoomHarness
+
+Headless 1200×900 PNG stills of the Room scene, lit/framed exactly like the app (compiles the app's own `RoomRenderConfig.swift` — presets/lighting can't drift).
+
+**Build:**
+```bash
+swiftc -O Lumen/Views/RoomRenderConfig.swift RoomHarness/main.swift -o harness
+```
+
+**Run** — exactly one of `MOOD` / `TIME` (both or neither = error):
+```bash
+MOOD=dark|cool|neutral|slightlywarm|warm|default ./RoomHarness/harness <Room.usdz> <room> [room...] <output.png>
+TIME=1500                                        ./RoomHarness/harness <Room.usdz> <room> [room...] <output.png>
+```
+
+- Rooms: `overview` `bedroom` `livingroom` `kitchen`. One room → `output.png` verbatim; several → `output-<room>.png` each.
+- `MOOD=default` = pure SceneKit default lighting (no custom rig/post/env/emissives/material refinement). Others = app moods.
+- `TIME=HHMM` (military) = app time-of-day blend. Anchors: 00 dark · 03/21 cool · 06/18 warm · 09/15 slightlywarm · 12 neutral, blended between.
+
+```bash
+U=Lumen/Views/Systems/Room/RoomAssets/Room.usdz
+MOOD=warm ./RoomHarness/harness $U overview bedroom livingroom kitchen shots/warm.png
+for m in dark cool neutral slightlywarm warm default; do .RoomHarness/harness $U overview bedroom livingroom kitchen shots/$m.png; done
+```
